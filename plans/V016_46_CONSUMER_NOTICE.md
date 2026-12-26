@@ -432,3 +432,8 @@ volumes after the project, and new names start empty.
 from 0.16.45 whose arguments cannot be read is refused when the yes
 arrives: the tool does not run, a fixed text says so, and the
 conversation is free. A no works as always.
+
+**The container never runs without authentication.** With `LETTA_SERVER_SECURE=false` or `SECURE=false` it now ends with an
+error, whatever address it uses. Until now it started if `HOST` was `127.0.0.1`. But the address inside a container doesn't
+say who can reach it. Remove the setting and set `LETTA_SERVER_PASSWORD`. A server that you start from source still accepts
+the setting on `127.0.0.1`.

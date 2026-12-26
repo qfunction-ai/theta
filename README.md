@@ -275,7 +275,7 @@ echo $APP                                     # the app's id
 
 The Python part needs the package `pyjwt[crypto]`. In the [example for the OpenAI SDK](#use-an-agent-from-an-openai-client), `app_id` is the app's id, `app_private_key` is the text of `app-key.pem`, and `app_key_id` is `key-1`.
 
-Every request needs a credential, except the health and ready checks and the return address of an MCP sign-in. `LETTA_SERVER_SECURE=false` switches this off: the server then starts only on `localhost`, every program on that machine has full access, and `/v1/admin` is closed.
+Every request needs a credential, except the health and ready checks and the return address of an MCP sign-in. A server that you start from source can switch this off with `LETTA_SERVER_SECURE=false`: it then starts only on `localhost`, every program on that machine has full access, and `/v1/admin` is closed. **The container never runs without authentication.** It ends with an error if this setting is there, whatever address it uses.
 
 ### Delegated identity (apps acting as verified users)
 

@@ -103,23 +103,16 @@ if [ -n "${LETTA_DIR:-}" ] && [ -d /data/letta ] && id letta >/dev/null 2>&1; th
     chmod 755 "${LETTA_DIR}/logs" 2>/dev/null || true
 fi
 
-# v0.16.40): the CONTAINER requires secure mode. A 0.0.0.0
-# bind in a container is what makes the port reachable from outside it, so
-# insecure mode in a container is exactly the case this rule exists to prevent.
-# Loopback binds still work (docker run --network host with HOST=127.0.0.1
-# for local development). The error names the fix.
-if [ "${LETTA_SERVER_SECURE:-}" = "false" ] || [ "${SECURE:-}" = "false" ]; then
-    case "$HOST" in
-        localhost|127.0.0.1|::1)
-            echo "WARNING: insecure mode on loopback ($HOST) — local development only."
-            ;;
-        *)
-            echo "ERROR: insecure mode (LETTA_SERVER_SECURE=false) refuses to bind $HOST in the container."
-            echo "Set LETTA_SERVER_PASSWORD, or run with --network host and HOST=127.0.0.1."
-            exit 1
-            ;;
-    esac
-fi
+# The container never runs without authentication, whatever address it binds: the address inside a container doesn't say who
+# can reach it. The server refuses the same (check_insecure_bind_host), also when it's started without this script. Here it
+# ends before the database starts.
+case "$(printf '%s' "${LETTA_SERVER_SECURE:-},${SECURE:-}," | tr '[:upper:]' '[:lower:]')" in
+    false,*|*,false,)
+        echo "ERROR: insecure mode (LETTA_SERVER_SECURE=false or SECURE=false) is refused in the container."
+        echo "Remove the setting, and set LETTA_SERVER_PASSWORD."
+        exit 1
+        ;;
+esac
 
 
 # Function to wait for PostgreSQL to be ready

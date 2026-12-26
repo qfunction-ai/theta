@@ -3408,6 +3408,30 @@ else
   mark_invalid "36.6 the agent_state tool or its agent failed to register (tool ${R36_TS:-none}, agent ${R36_AGENT:-none} — no observation)"
 fi
 
+# 36.7: the container never runs without authentication, also on loopback, and also without its start script. It has to end by
+# itself within a minute, with 1, and name the setting.
+R367_NAME="letta-smoke-insecure"
+for R367_WAY in script server; do
+  docker rm -f "${R367_NAME}" >/dev/null 2>&1 || true
+  if [ "${R367_WAY}" = script ]; then
+    docker run -d --name "${R367_NAME}" -e LETTA_SERVER_SECURE=false -e HOST=127.0.0.1 "${SMOKE_IMAGE}" >/dev/null
+  else
+    docker run -d --name "${R367_NAME}" -e LETTA_SERVER_SECURE=False -e HOST=127.0.0.1 --entrypoint /app/.venv/bin/python \
+        "${SMOKE_IMAGE}" -m letta.main server --host 127.0.0.1 >/dev/null
+  fi
+  for _ in $(seq 1 60); do
+    [ "$(docker inspect -f '{{.State.Running}}' "${R367_NAME}" 2>/dev/null)" = true ] || break
+    sleep 1
+  done
+  R367_STATE="$(docker inspect -f '{{.State.Running}} {{.State.ExitCode}}' "${R367_NAME}" 2>/dev/null)"
+  if [ "${R367_STATE}" = "false 1" ] && docker logs "${R367_NAME}" 2>&1 | grep -aq 'LETTA_SERVER_SECURE=false.* is refused in the container'; then
+    ok "36.7 without authentication the container ends (${R367_WAY})"
+  else
+    bad "36.7 without authentication the container has to end with 1 and say why (${R367_WAY}: running and exit code are ${R367_STATE:-unknown})"
+  fi
+  docker rm -f "${R367_NAME}" >/dev/null 2>&1 || true
+done
+
 echo "== product-file integrity (image vs git HEAD) =="
 echo "   image: ${SMOKE_IMAGE} id=$(docker image inspect --format '{{.Id}} created={{.Created}}' "${SMOKE_IMAGE}" 2>/dev/null || echo unavailable)"
 RUNTIME_MOD=$(docker compose -f "${COMPOSE_FILE}" exec -T letta /app/.venv/bin/python -c 'import letta.services.tool_sandbox.landlock_sandbox as m; print(m.__file__)' 2>/dev/null)

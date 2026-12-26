@@ -258,6 +258,14 @@ RUN groupadd --gid 1000 letta && \
     mkdir -p /home/letta/.letta /data/logs && \
     chown -R letta:letta /home/letta/.letta /data/logs
 
+# This file tells the server that it runs from the image: then it never starts without authentication
+# (check_insecure_bind_host). A file, because whoever starts the container sets the environment variables.
+RUN mkdir -p /etc/letta && \
+    touch /etc/letta/from-the-image && \
+    chown root:root /etc/letta/from-the-image && \
+    chmod 0444 /etc/letta/from-the-image && \
+    chmod 0555 /etc/letta
+
 # Copy initialization SQL if it exists
 COPY init.sql /docker-entrypoint-initdb.d/
 COPY letta-entrypoint.sh /usr/local/bin/letta-entrypoint.sh

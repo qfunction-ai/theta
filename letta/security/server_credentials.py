@@ -361,9 +361,28 @@ def get_sensitive_env_values() -> set[str]:
     return values
 
 
+# The Dockerfile creates this file. An environment variable wouldn't do: whoever starts the container sets those.
+THE_IMAGE_FILE = Path("/etc/letta/from-the-image")
+
+
+def runs_from_the_image() -> bool:
+    try:
+        THE_IMAGE_FILE.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:  # it's there, and somebody made it unreadable
+        return True
+    return True
+
+
 def check_insecure_bind_host(host: str | None) -> None:
-    """v0.16.40: insecure mode is only for loopback. Raises RuntimeError
-    (naming the fix) when insecure mode would bind a non-loopback host."""
+    """Insecure mode is only for a server from source that listens on this machine alone. Raises RuntimeError, which names
+    the fix. In the image it's refused on every address: the address inside a container doesn't say who can reach it."""
+    if runs_from_the_image():
+        raise RuntimeError(
+            "Insecure mode (LETTA_SERVER_SECURE=false) is refused in the container: the API would be UNAUTHENTICATED. "
+            "Remove LETTA_SERVER_SECURE=false and set LETTA_SERVER_PASSWORD."
+        )
     effective = (host or os.getenv("HOST") or "localhost").strip()
     if effective not in ("localhost", "127.0.0.1", "::1"):
         raise RuntimeError(
