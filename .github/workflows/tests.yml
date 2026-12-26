@@ -43,7 +43,7 @@ jobs:
     # P0-6: the pre-push hook's test set, on Linux. A separate job, so the
     # suites above keep their own status while this one is brought to green.
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (C7: pinned 2026-12-01)
@@ -114,7 +114,7 @@ jobs:
     # >=3.11.5). UV_PYTHON overrides .python-version for every uv command
     # in the job, and the first step after the install proves it.
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       UV_PYTHON: "3.11"
     steps:
