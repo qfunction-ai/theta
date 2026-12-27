@@ -7,20 +7,22 @@ the tool may have done something already. Only after "busy" it asks again: then 
 
 import asyncio
 import json
+import socket
 import struct
 import unicodedata
 from dataclasses import dataclass, field
 
 REQUEST, ANSWER, FILE = struct.Struct(">4sBIIIII"), struct.Struct(">4sBiIII"), struct.Struct(">BHI")
 MAGIC = b"THR1"
-SCRIPT = 1  # the kind of the request
+SCRIPT, FILE_TO_READ = 1, 2  # the kind of the request
 ENDED, TIME, TOO_MUCH, BUSY, REFUSED = range(1, 6)
 HOW = {ENDED: "ended", TIME: "time", TOO_MUCH: "too much output"}
 
-MOST_REQUEST = 16 << 20
+MOST_REQUEST, MOST_TO_READ = 16 << 20, 64 << 20
 MOST_ANSWER = 64 << 20  # for each of the two outputs, and for the files
+MOST_REPORT = 1 << 20  # what the program that reads a file may say about it
 MOST_FILES = 1000
-MOST_NAME = 4096
+MOST_NAME, MOST_FOLDERS = 4096, 10  # how long the name of a file is, and how deep it lies
 FIRST_PAUSE, LONGEST_PAUSE = 0.05, 2.0
 
 
@@ -63,12 +65,26 @@ class ToolsRunner:
     ) -> ToolsAnswer:
         """Runs one tool. `most_files` is the number of bytes in all files together. `patience`: how long it asks again while all places are taken.
         `margin`: how much longer than the tool's own time the whole call may take."""
-        limits = (most_output, most_errors, most_files)
         body = json.dumps(request).encode()
-        if not 0 < seconds <= 3600 or not all(0 <= limit <= MOST_ANSWER for limit in limits) or len(body) > MOST_REQUEST:
-            raise ValueError("the request or one of its limits is out of range")
-        message = REQUEST.pack(MAGIC, SCRIPT, max(1, int(seconds * 1000)), *limits, len(body)) + body
+        if len(body) > MOST_REQUEST:
+            raise ValueError("The request for the container theta-tools is too large.")
+        return await self._send(SCRIPT, body, seconds, (most_output, most_errors, most_files), patience, margin)
 
+    async def read(
+        self, content: bytes, ending: str, *, megabytes: int, seconds: int, patience: float = 120.0, margin: float = 15.0
+    ) -> ToolsAnswer:
+        """Opens an uploaded file over there. Its text comes back as the file "text"."""
+        if len(content) > MOST_TO_READ:
+            raise ValueError("The file is too large for the container theta-tools.")
+        line = json.dumps({"ending": ending, "megabytes": megabytes, "seconds": seconds}).encode()
+        return await self._send(FILE_TO_READ, line + b"\n" + content, seconds, (MOST_REPORT, MOST_REPORT, MOST_ANSWER), patience, margin)
+
+    async def _send(
+        self, kind: int, body: bytes, seconds: float, limits: tuple[int, int, int], patience: float, margin: float
+    ) -> ToolsAnswer:
+        if not 0 < seconds <= 3600 or not all(0 <= limit <= MOST_ANSWER for limit in limits):
+            raise ValueError("The time or a limit for the container theta-tools is out of range.")
+        message = REQUEST.pack(MAGIC, kind, max(1, int(seconds * 1000)), *limits, len(body)) + body
         loop, pause = asyncio.get_running_loop(), FIRST_PAUSE
         end = loop.time() + patience
         while True:
@@ -77,33 +93,47 @@ class ToolsRunner:
             except ToolsRunnerBusy:
                 if loop.time() + pause > end:
                     raise
-            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError) as error:
-                raise ToolsRunnerAway(
-                    f"The container theta-tools doesn't answer, so the tool can't run ({type(error).__name__})."
-                ) from None
+            except (OSError, asyncio.TimeoutError, EOFError) as error:
+                raise ToolsRunnerAway(f"The container theta-tools doesn't answer ({type(error).__name__}).") from None
             await asyncio.sleep(pause)
             pause = min(pause * 1.5, LONGEST_PAUSE)
 
     async def _ask(self, message: bytes, limits: tuple[int, int, int]) -> ToolsAnswer:
-        reader, writer = await asyncio.open_unix_connection(self.path)
-        try:
-            writer.write(message)
-            await writer.drain()
-            magic, how, code, *lengths = ANSWER.unpack(await reader.readexactly(ANSWER.size))
-            room = MOST_FILES * (FILE.size + MOST_NAME)  # for the heads and names of the files, which don't count
+        """With a bare socket, because the runner can say "busy" before it has the whole request. A stream of asyncio would lose that answer."""
+        loop = asyncio.get_running_loop()
+
+        async def take(length):
+            got = bytearray()
+            while len(got) < length:
+                piece = await loop.sock_recv(connection, min(length - len(got), 1 << 20))
+                if not piece:
+                    raise EOFError
+                got += piece
+            return bytes(got)
+
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:  # if the tool still runs at the end, closing it ends the tool
+            connection.setblocking(False)
+            try:
+                connection.connect(self.path)  # never waits
+            except BlockingIOError:
+                raise ToolsRunnerBusy("Too many calls wait for the container theta-tools.") from None
+            try:
+                await loop.sock_sendall(connection, message)
+            except ConnectionError:
+                pass  # the answer says why
+            magic, how, code, *lengths = ANSWER.unpack(await take(ANSWER.size))
             if magic != MAGIC or how not in (*HOW, BUSY, REFUSED):
                 raise ToolsRunnerError("The answer of theta-tools has another form.")
+            if how == BUSY:
+                raise ToolsRunnerBusy("All places for tools are taken.")
+            if how == REFUSED:
+                raise ToolsRunnerError("theta-tools refused the request.")
+            room = MOST_FILES * (FILE.size + MOST_NAME)  # for the heads and names of the files, which don't count
             if any(length > most for length, most in zip(lengths, (limits[0], limits[1], limits[2] + room))):
                 raise ToolsRunnerError("The answer of theta-tools is longer than asked for.")
-            output, errors, files = [await reader.readexactly(length) for length in lengths]
-            if await reader.read(1):
+            output, errors, files = [await take(length) for length in lengths]
+            if await loop.sock_recv(connection, 1):
                 raise ToolsRunnerError("The answer of theta-tools goes on after its end.")
-        finally:
-            writer.close()  # if the tool still runs, this ends it
-        if how == BUSY:
-            raise ToolsRunnerBusy("All places for tools are taken.")
-        if how == REFUSED:
-            raise ToolsRunnerError("theta-tools refused the request.")
         answer = ToolsAnswer(HOW[how], code, output, errors, *_unpack(files))
         if sum(map(len, answer.files.values())) > limits[2]:
             raise ToolsRunnerError("The files of theta-tools are larger than asked for.")
@@ -145,6 +175,7 @@ def _is_good(name: str) -> bool:
     parts = name.split("/")
     return (
         len(name.encode()) <= MOST_NAME
+        and len(parts) <= MOST_FOLDERS + 1
         and not any(part in ("", ".", "..") for part in parts)
         and parts[0] != ".staging"
         and "\ufffd" not in name  # it wasn't text

@@ -14,12 +14,15 @@ from letta.otel.tracing import trace_method
 from letta.services.file_processor.file_types import is_simple_text_mime_type
 from letta.services.file_processor.parser import read_one_file
 from letta.services.file_processor.parser.base_parser import FileParser
-from letta.settings import settings
+from letta.services.tool_sandbox.runner_client import ToolsRunner, ToolsRunnerError
+from letta.settings import settings, tool_settings
 
 logger = get_logger(__name__)
 
 # Threads of its own, that only wait for the processes: a slow file keeps nobody else waiting, but the next files.
 _THE_READERS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="file-reader")
+# and as many in the container theta-tools: a file can need two gigabytes, and tools need places, too
+_OVER_THERE = asyncio.Semaphore(2)
 
 
 def _read(content: bytes, the_ending: str) -> str:
@@ -55,6 +58,26 @@ def _read(content: bytes, the_ending: str) -> str:
         return the_text
 
 
+async def _read_over_there(content: bytes, ending: str) -> str:
+    """The same as `_read`, in the container theta-tools."""
+    seconds = settings.file_parser_seconds
+    try:
+        async with _OVER_THERE:
+            answer = await ToolsRunner(tool_settings.tools_socket).read(
+                content, ending, megabytes=settings.file_parser_memory_mb, seconds=seconds
+            )
+    except ToolsRunnerError as error:
+        raise ValueError(f"The file couldn't be read. {error}") from None
+    if answer.how == "time":
+        raise ValueError(f"Reading the file took longer than {seconds} seconds.")
+    text = answer.files.get("text", b"").decode("utf-8", errors="replace")[: read_one_file.THE_MOST_LETTERS]
+    if answer.code == read_one_file.THE_CODE_WITH_A_REASON and text:
+        raise ValueError(f"The file couldn't be read ({''.join(c for c in text[:200] if c.isprintable())}).")
+    if answer.code != 0 or "text" not in answer.files:
+        raise ValueError("The file couldn't be read (it took too long or needed too much memory).")
+    return text
+
+
 class MarkitdownFileParser(FileParser):
     """Markitdown-based file parsing for documents"""
 
@@ -85,7 +108,11 @@ class MarkitdownFileParser(FileParser):
 
             logger.info(f"Extracting text using markitdown: {self.model}")
 
-            text_content = await asyncio.get_running_loop().run_in_executor(_THE_READERS, _read, content, self._get_file_extension(mime_type))
+            ending = self._get_file_extension(mime_type)
+            if tool_settings.tools_socket:
+                text_content = await _read_over_there(content, ending)
+            else:
+                text_content = await asyncio.get_running_loop().run_in_executor(_THE_READERS, _read, content, ending)
 
             return OCRResponse(
                 model=self.model,

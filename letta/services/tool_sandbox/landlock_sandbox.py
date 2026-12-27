@@ -10,11 +10,9 @@ no deadlock risk.
 """
 
 import asyncio
-import hashlib
 import json
 import os
 import shutil
-import struct
 import sys
 import tempfile
 from typing import Any, Dict, Optional
@@ -937,27 +935,3 @@ class AsyncToolSandboxLandlock(AsyncToolSandboxBase):
                 status="error",
                 sandbox_config_fingerprint=sbx_config.fingerprint(),
             )
-
-    def parse_out_function_results_markers(self, data: bytes) -> tuple[bytes, str]:
-        """Parse the function results out of the stdout using special markers.
-
-        Same protocol as AsyncToolSandboxLocal.
-        """
-        pos = data.find(self.LOCAL_SANDBOX_RESULT_START_MARKER)
-        if pos < 0:
-            return b"", data.decode("utf-8") if data else ""
-
-        DATA_LENGTH_INDICATOR = 4
-        CHECKSUM_LENGTH = 32
-        pos_start = pos + len(self.LOCAL_SANDBOX_RESULT_START_MARKER)
-        checksum_start = pos_start + DATA_LENGTH_INDICATOR
-        message_start = checksum_start + CHECKSUM_LENGTH
-
-        message_len = struct.unpack(">I", data[pos_start:checksum_start])[0]
-        checksum = data[checksum_start:message_start]
-        message_data = data[message_start : message_start + message_len]
-        actual_checksum = hashlib.md5(message_data).hexdigest().encode("ascii")
-        if actual_checksum == checksum:
-            remainder = data[:pos] + data[message_start + message_len :]
-            return message_data, (remainder.decode("utf-8") if remainder else "")
-        raise Exception("Function ran, but output is corrupted.")

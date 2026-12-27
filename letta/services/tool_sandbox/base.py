@@ -1,3 +1,4 @@
+import hashlib
 import importlib
 import inspect
 import os
@@ -122,7 +123,19 @@ class AsyncToolSandboxBase(ABC):
         """
         raise NotImplementedError
 
-    async def promote_staging_files(self, agent_state: Optional[AgentState] = None) -> None:
+    def parse_out_function_results_markers(self, data: bytes) -> tuple[bytes, str]:
+        """(the result, the text around it) from what the tool wrote. After the marker come the length of the result, its MD5 as 32 letters,
+        and the result. A tool can print a marker too, or end in the middle of one: that's a ValueError."""
+        before, marker, rest = data.partition(self.LOCAL_SANDBOX_RESULT_START_MARKER)
+        if not marker:
+            return b"", data.decode("utf-8", errors="replace")
+        length = int.from_bytes(rest[:4], "big")
+        checksum, result, after = rest[4:36], rest[36 : 36 + length], rest[36 + length :]
+        if len(rest) < 36 or hashlib.md5(result).hexdigest().encode("ascii") != checksum:
+            raise ValueError("Function ran, but output is corrupted.")
+        return result, (before + after).decode("utf-8", errors="replace")
+
+    async def promote_staging_files(self, agent_state: Optional[AgentState] = None, staging_dir: Optional[str] = None) -> None:
         """After tool execution, move validated files from .staging/ to agent files dir.
 
         Sandbox tools that write large output (e.g., query results) can write
@@ -134,6 +147,8 @@ class AsyncToolSandboxBase(ABC):
         before the result is returned to the agent. This keeps the promotion
         sandbox-agnostic — any sandbox type that writes to .staging/ gets
         the same promotion.
+
+        `staging_dir`: another folder with the files, on the same disk.
         """
         if not self.agent_id:
             return
@@ -145,7 +160,7 @@ class AsyncToolSandboxBase(ABC):
         except Exception:
             base = str(settings.letta_dir / "agent_files")
 
-        staging_dir = os.path.join(base, self.agent_id, ".staging")
+        staging_dir = staging_dir or os.path.join(base, self.agent_id, ".staging")
         agent_files_dir = os.path.join(base, self.agent_id)
 
         if not os.path.isdir(staging_dir):

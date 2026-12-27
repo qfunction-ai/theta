@@ -94,7 +94,7 @@ class SandboxToolExecutor(ToolExecutor):
             tool_execution_result = None
 
             # Try Modal first if both conditions met
-            if tool_requests_modal and modal_configured:
+            if tool_requests_modal and modal_configured and not tool_settings.tools_socket:
                 try:
                     from letta.services.tool_sandbox.modal_sandbox import AsyncToolSandboxModal
 
@@ -146,6 +146,7 @@ class SandboxToolExecutor(ToolExecutor):
                     )
                 elif tool_settings.sandbox_type == SandboxType.LANDLOCK:
                     from letta.services.tool_sandbox.landlock_sandbox import AsyncToolSandboxLandlock
+                    from letta.services.tool_sandbox.runner_sandbox import AsyncToolSandboxRunner
 
                     # v0.16.37 (rig catch): auto-promote BEFORE construction.
                     # The old code rebound the LOCAL sandbox_config after the
@@ -168,7 +169,7 @@ class SandboxToolExecutor(ToolExecutor):
                         await _audit_sandbox_tool_denied(
                             agent_state, actor, tool.name, NETWORK_GRANT_MISSING_MESSAGE, attribution=self.attribution
                         )
-                    sandbox = AsyncToolSandboxLandlock(
+                    sandbox = (AsyncToolSandboxRunner if tool_settings.tools_socket else AsyncToolSandboxLandlock)(
                         function_name,
                         function_args,
                         actor,

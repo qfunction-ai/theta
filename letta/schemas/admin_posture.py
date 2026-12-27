@@ -21,6 +21,7 @@ class AdminPosture(BaseModel):
     # {"waiting": {"since", "reason", "credentials"} or None, "long_stop": when the last long stop ended, for a week}
     restore: dict | None = None
     sandbox_reduced_isolation: bool | None = None
+    tools_runner: bool | None = None  # whether the container theta-tools answers. Null: the server runs its tools itself
 
     # the derived public signal, repeated here for convenience
     sandbox_enforced: bool | None = None

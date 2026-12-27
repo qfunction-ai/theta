@@ -98,6 +98,8 @@ def startup_report(env=None):
         from letta.settings import tool_settings
 
         executor = tool_settings.sandbox_type.value
+        if tool_settings.tools_socket and executor == "landlock":
+            return "Tool sandbox: tools run in the container theta-tools, and its log says what its kernel enforces. Nothing runs on the server."
         health = detect_sandbox_health()
         return report_line(executor, health.get("landlock_abi") or 0, health.get("landlock_net_rules_enforced"), env)
     except Exception as e:  # a report must not stop the server

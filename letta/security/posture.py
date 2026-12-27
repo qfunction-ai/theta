@@ -11,6 +11,7 @@ encryption key appears solely as `key_source`, and the database
 password solely as the `db_password_is_default` boolean.
 """
 
+import asyncio
 import base64
 import os
 
@@ -66,6 +67,20 @@ async def _restore() -> dict:
     return {"waiting": waiting, "long_stop": await restore_wait.long_stop_since()}
 
 
+async def _tools_runner() -> bool | None:
+    """Whether the container theta-tools answers. Connecting is enough, no tool runs for it."""
+    from letta.settings import tool_settings
+
+    if not tool_settings.tools_socket:
+        return None
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_unix_connection(tool_settings.tools_socket), 5)
+    except (OSError, asyncio.TimeoutError):
+        return False
+    writer.close()
+    return True
+
+
 async def build_posture() -> dict:
     """Assemble the GET /v1/admin/posture payload. Labels and booleans
     only — the leak scan guards the boundary. Async because the grants
@@ -113,6 +128,7 @@ async def build_posture() -> dict:
         "audit_write_failures": get_audit_write_failures(),
         "restore": await _restore(),
         "sandbox_reduced_isolation": reduced,
+        "tools_runner": await _tools_runner(),
         "sandbox_enforced": derive_sandbox_enforced(executor, allow_unsandboxed, reduced),
         "secure_mode": not server_is_insecure() and get_registered_server_password() != "",
         "encryption": key_source != "none",

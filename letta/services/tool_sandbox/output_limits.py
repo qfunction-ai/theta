@@ -33,6 +33,10 @@ DEFAULT_MAX_STREAM_BYTES = 1 * 1024 * 1024  # 1 MiB per stream
 DRAIN_TIMEOUT_SECONDS = 2.0
 
 
+def too_much_output(cap_bytes: int) -> str:
+    return f"Tool output exceeded the {cap_bytes} byte per-stream capture limit; the tool was terminated."
+
+
 async def _read_capped_stream(stream, cap_bytes: int, over_cap: asyncio.Event):
     """Read one stream, keeping at most cap_bytes.
 
@@ -120,9 +124,7 @@ async def communicate_capped(process, cap_bytes: int = DEFAULT_MAX_STREAM_BYTES)
             _close_pipes(process)
 
         await process.wait()
-        raise RuntimeError(
-            f"Tool output exceeded the {cap_bytes} byte per-stream capture limit; the tool was terminated."
-        )
+        raise RuntimeError(too_much_output(cap_bytes))
     finally:
         # On a cancel the caller must not leave our tasks behind: the
         # readers would go on waiting for a pipe that a child of the

@@ -36,6 +36,12 @@ class ToolSettings(BaseSettings):
     tavily_api_key: str | None = Field(default=None, description="API key for using Tavily as a search provider.")
     exa_api_key: str | None = Field(default=None, description="API key for using Exa as a search provider.")
 
+    tools_socket: str | None = Field(
+        default=None,
+        validation_alias="THETA_TOOLS_SOCKET",
+        description="The socket of the container theta-tools. If it's set, tools run only there, and uploaded documents are opened there.",
+    )
+
     # Local Sandbox configurations
     tool_exec_dir: Optional[str] = None
     tool_sandbox_timeout: float = 180
@@ -80,7 +86,11 @@ class ToolSettings(BaseSettings):
 
         Selection hierarchy: E2B -> Modal -> Landlock -> Local.
         Docker sandbox is removed (requires socket exposure).
+
+        The container theta-tools comes before all of them, and over there it's always Landlock.
         """
+        if self.tools_socket:
+            return SandboxType.LANDLOCK
         if self.e2b_api_key:
             return SandboxType.E2B
         elif self.modal_sandbox_enabled:
