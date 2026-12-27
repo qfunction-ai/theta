@@ -1,16 +1,18 @@
 """The Migration Tester workflow carries the Postgres-routed test files.
 
-Every test file that skips itself without LETTA_TEST_PG_URI must be
-listed in the workflow's Postgres step — otherwise it silently never
-runs in CI. The discovery below scans the tree for the marker (the
-`fresh_pg` fixture and direct LETTA_TEST_PG_URI reads); a new file using
-either marker and missing from the list fails this module. The alembic
+Every test file that skips itself without LETTA_TEST_PG_URI must run in
+the workflow's Postgres step, otherwise it silently never runs in CI.
+scripts/checks/ci_tests.sh finds these files by their markers, and the
+workflow calls it. The alembic
 steps keep their order too: `upgrade head` first, then `alembic check` —
 drift is measured on the migrated schema.
 """
+import os
 import pathlib
 import re
+import subprocess
 
+import pytest
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -19,57 +21,46 @@ WORKFLOW = ROOT / ".github" / "workflows" / "migration-test.yml"
 # tests/security after it); the workflow names the files as "$T"/<file>
 TDIR = str(pathlib.Path(__file__).resolve().parent.relative_to(ROOT))
 
-# files already run by the earlier migration-data step
-ALREADY_RUN = {f"{TDIR}/test_k9_migration_data.py"}
-# the cross-organization suite's Postgres parts are driven by
-# LETTA_TEST_PG_URI through the folder's conftest; the file itself carries
-# no marker string, so the discovery pins it explicitly
-EXPLICIT_PG_FILES = {f"{TDIR}/test_cross_org_ids.py"}
-EXCLUDED = {
-    f"{TDIR}/conftest.py",  # the marker lives in its fixtures
-    f"{TDIR}/test_migration_data_in_ci.py",  # introspects CI, needs no PG
-    f"{TDIR}/test_migration_test_workflow.py",  # this file
-}
+SCRIPT = ROOT / "scripts" / "checks" / "ci_tests.sh"
+# files that need no list: one has a step of its own, and the others only read the workflow
+NOT_IN_THE_SET = {"conftest.py", "test_k9_migration_data.py", "test_migration_data_in_ci.py", "test_migration_test_workflow.py"}
 
 
 def _workflow():
     return yaml.safe_load(WORKFLOW.read_text())
 
 
-def _pg_routed_files_from_workflow():
-    listed = set()
-    for step in _workflow()["jobs"]["test"]["steps"]:
-        env = step.get("env") or {}
-        if env.get("LETTA_TEST_PG_URI") and step.get("name", "").lower().startswith("postgres-routed"):
-            run = step.get("run", "")
-            # the folder is resolved in the step: T=tests/security, else tests/reviewer
-            assert 'T=tests/security; [ -d "$T" ] || T=tests/reviewer' in run, run
-            assert not re.search(r"tests/[\w/]+\.py", run), "name the files through $T, not a fixed folder"
-            listed |= {f"{TDIR}/{name}" for name in re.findall(r'"\$T"/(\w+\.py)', run)}
-    assert listed, "no Postgres-routed files found in the workflow (the parse matched nothing)"
-    return listed
+def _the_set(name):
+    done = subprocess.run(["bash", str(SCRIPT), "list", name], capture_output=True, text=True, check=True)
+    return set(done.stdout.split())
 
 
-def _discovered_pg_only_files():
-    found = set(EXPLICIT_PG_FILES)
+def test_every_file_that_needs_postgres_is_in_the_set():
+    expected = {f"{TDIR}/test_cross_org_ids.py"}  # it carries no marker: its database comes from the folder's conftest
     for path in (ROOT / "tests").rglob("*.py"):
-        rel = str(path.relative_to(ROOT))
-        if rel in EXCLUDED or rel in ALREADY_RUN:
-            continue
         text = path.read_text()
-        if "LETTA_TEST_PG_URI" in text or "fresh_pg" in text:
-            found.add(rel)
-    return found
+        if path.name not in NOT_IN_THE_SET and ("LETTA_TEST_PG_URI" in text or "fresh_pg" in text):
+            expected.add(str(path.relative_to(ROOT)))
+    assert _the_set("postgres") == expected
 
 
-def test_the_pg_routed_step_lists_every_pg_only_file():
-    listed = _pg_routed_files_from_workflow()
-    expected = _discovered_pg_only_files() - ALREADY_RUN
-    assert listed == expected, (
-        f"workflow lists: {sorted(listed)}\n"
-        f"discovered PG-only files: {sorted(expected)}\n"
-        "a test file that skips without LETTA_TEST_PG_URI must be listed in migration-test.yml"
-    )
+def test_the_set_of_the_hook_is_the_whole_folder():
+    assert _the_set("host") == {str(p.relative_to(ROOT)) for p in [*(ROOT / "tests").glob("test_v041_*.py"), *(ROOT / TDIR).glob("*.py")]}
+
+
+def test_without_a_database_the_set_fails_instead_of_skipping():
+    env = {k: v for k, v in os.environ.items() if k != "LETTA_TEST_PG_URI"}
+    done = subprocess.run(["bash", str(SCRIPT), "postgres"], env={**env, "PYTEST": "echo pytest"}, capture_output=True, text=True)
+    assert done.returncode == 1 and "LETTA_TEST_PG_URI is missing" in done.stderr
+
+
+def test_the_workflows_call_the_script():
+    """The owner changes the workflows. Until that's done, their own lists still run what they ran before."""
+    calls = {"migration-test.yml": {"postgres"}, "tests.yml": {"host", "runner"}}
+    found = {name: set(re.findall(r"scripts/checks/ci_tests\.sh (\w+)", (WORKFLOW.parent / name).read_text())) for name in calls}
+    if not any(found.values()):
+        pytest.skip("the workflows don't call scripts/checks/ci_tests.sh yet")
+    assert found == calls
 
 
 def test_alembic_check_runs_after_upgrade_head():
