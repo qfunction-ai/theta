@@ -3,7 +3,7 @@
 #
 #   bash scripts/checks/ci_tests.sh host       the set of the pre-push hook
 #   bash scripts/checks/ci_tests.sh postgres   the files that skip themselves without LETTA_TEST_PG_URI
-#   bash scripts/checks/ci_tests.sh runner     the container for tools, as root (Linux)
+#   bash scripts/checks/ci_tests.sh runner     the container for tools and the setup of the secrets, as root (Linux)
 #   bash scripts/checks/ci_tests.sh list postgres    only says which files these are
 #
 # PYTEST says how pytest is started, for example "uv run --frozen pytest".
@@ -19,7 +19,7 @@ files_of() {
       # from the folder's conftest, and the last two only read the workflow
       { grep -lE 'LETTA_TEST_PG_URI|fresh_pg' tests/security/test_*.py; echo tests/security/test_cross_org_ids.py; } \
         | grep -vE '/test_(k9_migration_data|migration_data_in_ci|migration_test_workflow)\.py$' | sort -u ;;
-    runner) if [ -d tests/runner ]; then ls tests/runner/test_*.py; fi ;;
+    runner) find tests/runner tests/setup -name "test_*.py" 2>/dev/null | sort || true ;;
     *) echo "unknown set: $1" >&2; exit 2 ;;
   esac
 }
@@ -29,7 +29,7 @@ SET="${1:?which set: host, postgres or runner}"
 FILES=()  # no mapfile: the Bash of a Mac is 3.2
 while IFS= read -r file; do FILES+=("$file"); done < <(files_of "$SET")
 if [ "${#FILES[@]}" -eq 0 ]; then
-  if [ "$1" = runner ]; then echo "there is no tests/runner yet"; exit 0; fi
+  if [ "$1" = runner ]; then echo "there are no such tests yet"; exit 0; fi
   echo "no test files found for $1" >&2; exit 1
 fi
 printf 'runs: %s\n' "${FILES[@]}"

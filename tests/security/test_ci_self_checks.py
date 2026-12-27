@@ -42,6 +42,12 @@ def test_ci_extras_are_the_images_plus_dev():
 # before it; the hook resolves it per worktree, CI per job step
 FOLDER_RESOLUTION = 'T=tests/security; [ -d "$T" ] || T=tests/reviewer'
 CI_TEST_SET = 'pytest tests/test_v041_*.py "$T"/*.py'
+# this script gives the same set (test_migration_test_workflow.py), so a workflow may call it instead
+CI_SCRIPT = "scripts/checks/ci_tests.sh host"
+
+
+def _runs_the_set(run: str) -> bool:
+    return CI_SCRIPT in run or (FOLDER_RESOLUTION in run and CI_TEST_SET in run)
 
 
 def test_ci_runs_the_pre_push_test_set_on_release_branches():
@@ -58,10 +64,8 @@ def test_ci_runs_the_pre_push_test_set_on_release_branches():
     assert on["push"]["branches"] == ["main", "letta/**", "theta/**"], "CI does not run on release-branch pushes"
     jobs = workflow["jobs"]
     for job in ("host-suite", "host-suite-py311"):
-        runs = [str(step.get("run", "")) for step in jobs[job]["steps"] if "pytest" in str(step.get("run", ""))]
-        assert len(runs) == 1, f"{job}: expected one pytest step, found {len(runs)}"
-        assert FOLDER_RESOLUTION in runs[0], f"{job}: the step must resolve the test folder"
-        assert CI_TEST_SET in runs[0], f"{job}: the step must run the hook's test set"
+        runs = [run for step in jobs[job]["steps"] if _runs_the_set(run := str(step.get("run", "")))]
+        assert len(runs) == 1, f"{job}: expected one step that runs the hook's test set, found {len(runs)}"
 
 
 def test_ci_runs_the_pre_push_test_set_on_python_3_11():
@@ -70,7 +74,7 @@ def test_ci_runs_the_pre_push_test_set_on_python_3_11():
     runs = [str(step.get("run", "")) for step in job["steps"]]
     check = [r for r in runs if "sys.version_info[:2] == (3, 11)" in r]
     install = [i for i, r in enumerate(runs) if "uv sync --locked" in r]
-    tests = [i for i, r in enumerate(runs) if CI_TEST_SET in r]
+    tests = [i for i, r in enumerate(runs) if _runs_the_set(r)]
     assert check and install and tests, runs
     assert install[0] < runs.index(check[0]) < tests[0], "install, then the interpreter check, then the tests"
 
