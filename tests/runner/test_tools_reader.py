@@ -66,7 +66,7 @@ def test_a_large_one(read):
 
 
 def test_a_reason_comes_back(read):
-    how, code, text, _ = read(b"this is no archive")
+    how, code, text, _ = read(b"PK\x03\x04 a broken archive" + bytes(3000))
     assert how == ENDED and code == 3 and text and "archive" not in text, "the type of the error, and never a part of the file"
 
 
