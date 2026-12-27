@@ -19,6 +19,21 @@ import os
 import sys
 
 
+def _module_of_theta(name):
+    """One module of letta/services/tool_sandbox, by its path. `from letta... import` would load all of Theta for each call of a tool."""
+    full_name = f"letta.services.tool_sandbox.{name}"
+    if full_name in sys.modules:
+        return sys.modules[full_name]
+    import importlib.util
+
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "services", "tool_sandbox", f"{name}.py")
+    spec = importlib.util.spec_from_file_location(full_name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    sys.modules[full_name] = module  # when the sandbox is closed, the file may be out of reach
+    return module
+
+
 def main():
     # Parse args: --config <json> -- <python> <script> [args...]
     try:
@@ -130,23 +145,9 @@ def apply_landlock(config):
     the default-allow security hole. Any right not explicitly allowed
     via a path rule is denied.
     """
-    from letta.services.tool_sandbox._landlock_ctypes import (
-        prctl_set_no_new_privs,
-        landlock_create_ruleset,
-        landlock_add_path_rule,
-        landlock_add_net_rule,
-        landlock_restrict_self,
-        detect_landlock_abi,
-        # Access right constants
-        ABI_V1_FS_RIGHTS,
-        FS_READ_FILE, FS_READ_DIR, FS_WRITE_FILE, FS_MAKE_REG,
-        FS_REMOVE_FILE, FS_REMOVE_DIR, FS_EXECUTE, FS_MAKE_DIR,
-        FS_REFER, FS_TRUNCATE, FS_IOCTL,
-        NET_BIND_TCP, NET_CONNECT_TCP,
-        SCOPE_ABSTRACT_UNIX_SOCKET, SCOPE_SIGNAL,
-    )
+    rules = _module_of_theta("_landlock_ctypes")
 
-    abi = detect_landlock_abi()
+    abi = rules.detect_landlock_abi()
     if abi < 1:
         # v0.16.37: FAIL CLOSED. The old behavior silently ran
         # tool code unsandboxed — a kernel without Landlock meant every
@@ -175,26 +176,26 @@ def apply_landlock(config):
     # don't handle TRUNCATE (ABI v3+), the sandboxed code can truncate any
     # file on the system. We must handle every right available at this ABI
     # version, then allow specific rights on specific paths via rules.
-    handled_fs = ABI_V1_FS_RIGHTS
+    handled_fs = rules.ABI_V1_FS_RIGHTS
     if abi >= 2:
-        handled_fs |= FS_REFER
+        handled_fs |= rules.FS_REFER
     if abi >= 3:
-        handled_fs |= FS_TRUNCATE
+        handled_fs |= rules.FS_TRUNCATE
     if abi >= 5:
-        handled_fs |= FS_IOCTL
+        handled_fs |= rules.FS_IOCTL
 
     # Probe whether the kernel actually supports network rules.
     # If it doesn't, we MUST NOT include NET rights in handled_net —
     # otherwise Landlock would deny ALL network access (handled but no
     # rules allow it), breaking any tool that makes HTTP calls.
     net_supported = _probe_net_rules(
-        abi, NET_BIND_TCP, NET_CONNECT_TCP,
-        landlock_create_ruleset, landlock_add_net_rule, config,
+        abi, rules.NET_BIND_TCP, rules.NET_CONNECT_TCP,
+        rules.landlock_create_ruleset, rules.landlock_add_net_rule, config,
     )
 
     handled_net = 0
     if net_supported:
-        handled_net = NET_BIND_TCP | NET_CONNECT_TCP
+        handled_net = rules.NET_BIND_TCP | rules.NET_CONNECT_TCP
     elif config.get("allow_tcp_connect") or config.get("allow_tcp_bind"):
         # (maintainer decision): FAIL CLOSED for network-enabled tools. A
         # kernel that cannot enforce Landlock net-port rules cannot enforce
@@ -260,39 +261,39 @@ def apply_landlock(config):
 
     scope = 0
     if abi >= 6:
-        scope = SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL
+        scope = rules.SCOPE_ABSTRACT_UNIX_SOCKET | rules.SCOPE_SIGNAL
 
     # Create ruleset
-    prctl_set_no_new_privs()
-    ruleset_fd = landlock_create_ruleset(handled_fs, handled_net, scope)
+    rules.prctl_set_no_new_privs()
+    ruleset_fd = rules.landlock_create_ruleset(handled_fs, handled_net, scope)
 
     try:
         # Add path rules for allowed read paths
         for path in config.get("allowed_read_paths", []):
             try:
-                landlock_add_path_rule(ruleset_fd, path, FS_READ_FILE | FS_READ_DIR)
+                rules.landlock_add_path_rule(ruleset_fd, path, rules.FS_READ_FILE | rules.FS_READ_DIR)
             except (FileNotFoundError, OSError) as e:
                 print(f"Skipping non-existent path {path}: {e}", file=sys.stderr)
 
         # Add path rules for allowed write paths
         for path in config.get("allowed_write_paths", []):
             try:
-                landlock_add_path_rule(ruleset_fd, path,
-                    FS_READ_FILE | FS_READ_DIR | FS_WRITE_FILE | FS_MAKE_REG |
-                    FS_REMOVE_FILE | FS_REMOVE_DIR | FS_MAKE_DIR)
+                rules.landlock_add_path_rule(ruleset_fd, path,
+                    rules.FS_READ_FILE | rules.FS_READ_DIR | rules.FS_WRITE_FILE | rules.FS_MAKE_REG |
+                    rules.FS_REMOVE_FILE | rules.FS_REMOVE_DIR | rules.FS_MAKE_DIR)
             except (FileNotFoundError, OSError) as e:
                 print(f"Skipping non-existent path {path}: {e}", file=sys.stderr)
 
         # Add path rules for allowed execute paths
         for path in config.get("allowed_execute_paths", []):
             try:
-                landlock_add_path_rule(ruleset_fd, path, FS_EXECUTE | FS_READ_FILE | FS_READ_DIR)
+                rules.landlock_add_path_rule(ruleset_fd, path, rules.FS_EXECUTE | rules.FS_READ_FILE | rules.FS_READ_DIR)
             except (FileNotFoundError, OSError) as e:
                 print(f"Skipping non-existent path {path}: {e}", file=sys.stderr)
 
         # Add /proc/self (read only, no /proc broadly)
         try:
-            landlock_add_path_rule(ruleset_fd, "/proc/self", FS_READ_FILE | FS_READ_DIR)
+            rules.landlock_add_path_rule(ruleset_fd, "/proc/self", rules.FS_READ_FILE | rules.FS_READ_DIR)
         except (FileNotFoundError, OSError):
             pass  # /proc/self should always exist, but be safe
 
@@ -306,17 +307,16 @@ def apply_landlock(config):
         # a config reached the wrapper without the schema's check.
         if net_supported:
             if config.get("allow_tcp_connect"):
-                from letta.services.tool_sandbox.net_ports import DEFAULT_TCP_CONNECT_PORTS, validate_connect_ports
-
+                net_ports = _module_of_theta("net_ports")
                 ports = config.get("allowed_tcp_connect_ports")
                 try:
-                    ports = validate_connect_ports(list(ports) if ports else list(DEFAULT_TCP_CONNECT_PORTS))
+                    ports = net_ports.validate_connect_ports(list(ports) if ports else list(net_ports.DEFAULT_TCP_CONNECT_PORTS))
                 except ValueError as e:
                     print(f"ERROR: network-enabled tool refused: {e}", file=sys.stderr)
                     print(f"LandlockConfigError: {e}", file=sys.stderr)
                     sys.exit(1)
                 for _p in ports:
-                    landlock_add_net_rule(ruleset_fd, NET_CONNECT_TCP, port=_p)
+                    rules.landlock_add_net_rule(ruleset_fd, rules.NET_CONNECT_TCP, port=_p)
             # Bind: network tools don't need it (they connect out). Handle
             # the right in the ruleset (so it's DENIED, not default-allowed)
             # and add NO bind rule — bind is denied entirely.
@@ -326,17 +326,17 @@ def apply_landlock(config):
                 # with no rule = denied.
                 ports = config.get("allowed_tcp_bind_ports") or []
                 for _p in ports:
-                    landlock_add_net_rule(ruleset_fd, NET_BIND_TCP, port=_p)
+                    rules.landlock_add_net_rule(ruleset_fd, rules.NET_BIND_TCP, port=_p)
 
         # Apply the sandbox — IRREVERSIBLE
-        landlock_restrict_self(ruleset_fd)
+        rules.landlock_restrict_self(ruleset_fd)
     finally:
         os.close(ruleset_fd)
 
 
 def apply_seccomp(config):
     """Apply seccomp-BPF syscall filter via libseccomp."""
-    from letta.services.tool_sandbox._landlock_ctypes import apply_seccomp_filter
+    apply_seccomp_filter = _module_of_theta("_landlock_ctypes").apply_seccomp_filter
 
     # v0.16.41: the MANDATORY set is always applied on top
     # of any configured list — io_uring creates/connects sockets in-kernel,

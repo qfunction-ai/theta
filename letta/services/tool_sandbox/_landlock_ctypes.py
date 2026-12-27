@@ -16,6 +16,7 @@ import ctypes
 import ctypes.util
 import errno
 import os
+import stat
 import struct
 
 # --- Landlock constants (ABI v6) ---
@@ -210,14 +211,16 @@ def landlock_add_path_rule(ruleset_fd, path, allowed_access):
 
     Args:
         ruleset_fd: File descriptor from landlock_create_ruleset.
-        path: Directory path to allow access to (recursively).
+        path: A folder and all below it, or one file.
         allowed_access: Bitmask of access rights to allow on this path.
 
     Raises:
         OSError: If the rule cannot be added (e.g., path doesn't exist).
     """
     _, SYS_add, _ = _get_syscall_numbers()
-    dir_fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    dir_fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+    if not stat.S_ISDIR(os.fstat(dir_fd).st_mode):
+        allowed_access &= FS_READ_FILE | FS_WRITE_FILE | FS_EXECUTE | FS_TRUNCATE  # the kernel knows no others for a file
     # struct landlock_path_beneath_attr {
     #   __u64 allowed_access;
     #   __s32 parent_fd;
@@ -449,6 +452,22 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False,
             # use: refused outright
             _block_syscall(ctx, "tkill")
             _block_syscall(ctx, "pidfd_send_signal")
+
+        # Another process of the same user: neither its limits nor its scheduling (0 is the caller itself).
+        def _refuse_when(name, *comparison):
+            nr = libseccomp.seccomp_syscall_resolve_name(name.encode("ascii"))
+            if nr >= 0 and libseccomp.seccomp_rule_add_array(ctx, SCMP_ACT_ERRNO | 13, nr, 1, (_ScmpArgCmp * 1)(_ScmpArgCmp(*comparison))) != 0:
+                raise OSError(ctypes.get_errno(), f"seccomp {name} rule failed")
+
+        for name in ("prlimit64", "sched_setscheduler", "sched_setattr", "sched_setparam", "sched_setaffinity"):
+            _refuse_when(name, 0, _SCMP_CMP_GT, 0, 0)
+        for name in ("setpriority", "ioprio_set"):
+            _block_syscall(ctx, name)
+        # and no signal by way of a file: F_SETOWN, F_SETSIG, F_SETOWN_EX, FIOSETOWN, SIOCSPGRP. The kernel looks at the lower half only
+        for command in (8, 10, 15):
+            _refuse_when("fcntl", 1, _SCMP_CMP_MASKED_EQ, 0xFFFFFFFF, command)
+        for command in (0x8901, 0x8902):
+            _refuse_when("ioctl", 1, _SCMP_CMP_MASKED_EQ, 0xFFFFFFFF, command)
 
         # Block additional syscalls
         for name in blocked_syscalls:

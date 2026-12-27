@@ -45,7 +45,14 @@ def test_every_file_that_needs_postgres_is_in_the_set():
 
 
 def test_the_set_of_the_hook_is_the_whole_folder():
-    assert _the_set("host") == {str(p.relative_to(ROOT)) for p in [*(ROOT / "tests").glob("test_v041_*.py"), *(ROOT / TDIR).glob("*.py")]}
+    """And of the tests for the container for tools, the one that needs all of Theta and no container."""
+    folders = [*(ROOT / "tests").glob("test_v041_*.py"), *(ROOT / TDIR).glob("*.py")]
+    assert _the_set("host") == {str(p.relative_to(ROOT)) for p in folders} | {"tests/runner/test_runner_client.py"}
+
+
+def test_every_test_of_the_container_runs_somewhere():
+    files = {str(p.relative_to(ROOT)) for folder in ("runner", "setup") for p in (ROOT / "tests" / folder).glob("test_*.py")}
+    assert _the_set("runner") | {"tests/runner/test_runner_client.py"} == files
 
 
 def test_without_a_database_the_set_fails_instead_of_skipping():
