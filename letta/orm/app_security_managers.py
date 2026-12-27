@@ -177,11 +177,11 @@ class AppCredentialManager:
             await own.flush()
             return row, token
 
-    async def verify(self, token: str) -> Optional[AppCredential]:
+    async def verify(self, token: str, note_use: bool = True) -> Optional[AppCredential]:
         """Constant-time credential check: hash, look up, compare digests,
         refuse revoked credentials and credentials of revoked apps. Returns
         the row when the token is valid and its app is active, None
-        otherwise."""
+        otherwise. note_use=False leaves "last used" as it is."""
         from sqlalchemy import select
 
         from letta.server import db as _db_module
@@ -213,7 +213,7 @@ class AppCredentialManager:
                 # a naive stored value reads as UTC (the column is
                 # timestamptz on Postgres; SQLite may hand back naive)
                 stored = stored.replace(tzinfo=timezone.utc)
-            if stored is None or (_now - stored).total_seconds() >= LAST_USED_WRITE_WINDOW_SECONDS:
+            if note_use and (stored is None or (_now - stored).total_seconds() >= LAST_USED_WRITE_WINDOW_SECONDS):
                 row.last_used_at = _now
                 await session.flush()
             return row

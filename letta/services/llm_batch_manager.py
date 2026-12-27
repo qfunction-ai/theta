@@ -2,7 +2,7 @@ import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from anthropic.types.beta.messages import BetaMessageBatch, BetaMessageBatchIndividualResponse
-from sqlalchemy import desc, func, select, tuple_
+from sqlalchemy import desc, func, select, tuple_, update
 
 from letta.jobs.types import BatchPollingResult, ItemUpdateInfo, RequestStatusUpdateInfo, StepStatusUpdateInfo
 from letta.log import get_logger
@@ -91,18 +91,13 @@ class LLMBatchManager:
         now = datetime.datetime.now(datetime.timezone.utc)
 
         async with db_registry.async_session() as session:
-            mappings = []
             for llm_batch_id, status, response in updates:
-                mappings.append(
-                    {
-                        "id": llm_batch_id,
-                        "status": status,
-                        "latest_polling_response": response,
-                        "last_polled_at": now,
-                    }
+                # one that has ended while the provider was asked stays as it is
+                await session.execute(
+                    update(LLMBatchJob)
+                    .where(LLMBatchJob.id == llm_batch_id, LLMBatchJob.status.in_([JobStatus.created, JobStatus.running]))
+                    .values(status=status, latest_polling_response=response, last_polled_at=now)
                 )
-
-            await session.run_sync(lambda ses: ses.bulk_update_mappings(LLMBatchJob, mappings))
             # context manager now handles commits
             # await session.commit()
 

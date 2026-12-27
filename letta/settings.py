@@ -482,6 +482,8 @@ class Settings(BaseSettings):
     # unset means these defaults. Negative values are refused at startup.
     default_token_budget_run: int = 500_000
     run_wall_clock_seconds: int = 900
+    # after a stop of more than an hour, app credentials wait for `theta deployment confirm-credentials`. Off: it only gives a warning.
+    confirm_after_long_stop: bool = False
     # reading one uploaded file (PDF, Word, slides): its process may use this much, then the file is refused
     file_parser_memory_mb: int = 2048
     file_parser_seconds: int = 300

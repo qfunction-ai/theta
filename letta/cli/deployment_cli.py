@@ -271,6 +271,103 @@ def preflight() -> None:
     raise typer.Exit(code)
 
 
+def _run(work):
+    """One of several runs in the same command. A pooled connection belongs to the loop that opened it, so none is left for the next run."""
+
+    async def run():
+        from letta.server import db
+
+        try:
+            return await work
+        finally:
+            await db.engine.dispose()
+
+    return asyncio.run(run())
+
+
+@deployment_app.command(name="mark-restored")
+def mark_restored() -> None:
+    """Tell a running server that it was put back from a backup or a snapshot: app credentials wait until `confirm-credentials`."""
+    from letta.security import restore_wait
+
+    try:
+        waits = _run(restore_wait.mark_restored())
+    except Exception as e:
+        logger.error(f"deployment mark-restored failed ({type(e).__name__})")
+        raise typer.Exit(1) from None
+    typer.echo(f"Marked. App credentials wait until `{restore_wait.COMMAND}`." if waits else "Marked. There's no app credential that has to wait.")
+
+
+@deployment_app.command(name="confirm-credentials")
+def confirm_credentials(
+    list_name: str = typer.Option("", "--list", help="The name of the list that you have looked at. It stands above the list."),
+    keep: list[str] = typer.Option([], "--keep", help="The id of a credential that stays. Can be given more than once."),
+    revoke: list[str] = typer.Option([], "--revoke", help="The id of a credential to revoke. Can be given more than once."),
+    keep_all: bool = typer.Option(False, "--keep-all", help="Keep all that are shown. Asks at the terminal."),
+) -> None:
+    """After a restore: look at the app credentials, and say which ones stay.
+
+    Without options it shows the list. Every credential has to be named with --keep or --revoke, or nothing is changed.
+    Exit codes: 0 done, or nothing waits; 1 failed; 2 nothing was changed."""
+    from letta.security import restore_wait
+
+    async def look():
+        return await restore_wait.current_wait(), await restore_wait.credentials()
+
+    try:
+        wait, listed = _run(look())
+        if not wait:
+            typer.echo("Nothing waits.")
+            return
+        shown = restore_wait.name_of(wait)
+        if keep_all or not (keep or revoke):
+            _show_the_list(shown, listed)
+        if keep_all:
+            if keep or revoke or list_name:
+                wrong = ["--keep-all can't be used together with the other options."]
+            elif not restore_wait.is_a_terminal():
+                wrong = ["--keep-all needs a person at a terminal (`docker exec -it`)."]
+            elif not _says_yes(restore_wait.ask):
+                wrong = ["Nothing was changed."]
+            else:
+                wrong = _run(restore_wait.confirm(shown, {c.id for c in listed}, set()))
+        elif keep or revoke:
+            wrong = _run(restore_wait.confirm(list_name, set(keep), set(revoke))) if list_name else ["--list is missing. The name stands above the list."]
+        else:
+            return
+    except Exception as e:
+        logger.error(f"deployment confirm-credentials failed ({type(e).__name__})")
+        raise typer.Exit(1) from None
+    for line in wrong:
+        typer.echo(line)
+    if wrong:
+        raise typer.Exit(2)
+    typer.echo("Confirmed. App credentials work again.")
+
+
+def _says_yes(ask) -> bool:
+    try:
+        return ask("Type yes to keep all of these: ") == "yes"
+    except EOFError:  # Ctrl-D
+        return False
+
+
+def _show_the_list(name: str, listed) -> None:
+    from letta.security.restore_wait import COMMAND, plain
+
+    typer.echo("This is the state of the backup. A credential that was revoked after it looks good here.")
+    typer.echo(f"List {name}:")
+    for c in listed:
+        made, used = (f"{t:%Y-%m-%d %H:%M}" if t else "never" for t in (c.created_at, c.last_used_at))
+        organizations = ", ".join(plain(o) for o in c.organizations) or "no organization"
+        app = plain(c.app) + (" (ended)" if c.ended else "")
+        typer.echo(f"{c.id}  {app}  {organizations}  {c.prefix}  made {made}  last used {used}")
+    if listed:
+        typer.echo(f"To confirm, name every one: `{COMMAND} --list {name} --keep <id> --revoke <id>`. Or keep them all with `--keep-all`.")
+    else:
+        typer.echo(f"No credential is left. To end the wait: `{COMMAND} --keep-all`")
+
+
 @deployment_app.command(name="maintenance")
 def maintenance(
     reason: str = typer.Option(..., "--reason", help="Why maintenance mode is active: key_mismatch or ambiguous_secrets."),

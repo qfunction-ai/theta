@@ -58,6 +58,14 @@ def scan_for_secrets(payload: str, secrets, width: int = 16):
     return hits
 
 
+async def _restore() -> dict:
+    from letta.security import restore_wait
+
+    wait = await restore_wait.current_wait()
+    waiting = {"since": wait["since"], "reason": wait["reason"], "credentials": len(await restore_wait.credentials())} if wait else None
+    return {"waiting": waiting, "long_stop": await restore_wait.long_stop_since()}
+
+
 async def build_posture() -> dict:
     """Assemble the GET /v1/admin/posture payload. Labels and booleans
     only — the leak scan guards the boundary. Async because the grants
@@ -103,6 +111,7 @@ async def build_posture() -> dict:
         "landlock_abi": sandbox["landlock_abi"],
         "landlock_net_rules_enforced": sandbox["landlock_net_rules_enforced"],
         "audit_write_failures": get_audit_write_failures(),
+        "restore": await _restore(),
         "sandbox_reduced_isolation": reduced,
         "sandbox_enforced": derive_sandbox_enforced(executor, allow_unsandboxed, reduced),
         "secure_mode": not server_is_insecure() and get_registered_server_password() != "",

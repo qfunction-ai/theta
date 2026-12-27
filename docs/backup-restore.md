@@ -41,23 +41,83 @@ docker run --rm --entrypoint sh -v <data-volume>:/v -v "$PWD":/b:ro <image> \
 Back up with the stack stopped, so the database files are consistent (the image's GNU tar, as the witness uses):
 
 ```bash
-# the compose service is named letta_server (letta_db for the database);
-# older forks named it letta — use the name your compose file defines
-docker compose stop letta_server
-for v in <data-volume> <pgdata-volume>; do
-  docker run --rm --entrypoint sh -v "$v":/v:ro -v "$PWD":/b <image> -c "tar czf /b/$(basename "$v").tgz --exclude='./keys' -C /v ."
-done
+# everything, also a database that runs in a container of its own
+docker compose stop
+docker run --rm --entrypoint sh -v <pgdata-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/pgdata.tgz -C /v ."
+# the data, and with it the file RESTORED: a server that finds it knows that it was put back.
+# It goes into the archive only, never into the live volume.
+docker run --rm --entrypoint sh -v <data-volume>:/v:ro -v "$PWD":/b <image> -c \
+  "mkdir -p /tmp/m && date -u +%FT%T.%NZ > /tmp/m/RESTORED && tar czf /b/data.tgz --exclude='./keys' -C /v . -C /tmp/m ./RESTORED"
 docker run --rm --entrypoint sh -v <data-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/keys.tgz -C /v ./keys"
-docker compose start letta_server
+docker compose start
 ```
 
-You now hold three archives: the data volume (without `keys/`), the Postgres volume, and `keys.tgz`. Also record the image you were running (`docker image inspect --format '{{.Id}}' <image>`).
+You now hold three archives: `data.tgz` (without `keys/`), `pgdata.tgz`, and `keys.tgz`. Also record the image you were running (`docker image inspect --format '{{.Id}}' <image>`).
 
-To restore, create empty volumes, untar into them preserving ownership (`tar xzpf`), restore `keys/` back into the data volume at mode 0700 (directory) and 0600 (file) owned by root, and start the **same image version**. Do **not** set `LETTA_ENCRYPTION_KEY` when restoring an image install whose `keys/` you restored — the key file is reused as-is. If you do set one, it must hold the **same** key as the file: a different key is a key-resolution refusal, not maintenance mode — the preflight stops with its error code and the container stops with an error naming both key sources. Upgrade afterwards in the usual way: migrations run at startup.
+To restore, create empty volumes, untar into them preserving ownership (`tar xzpf`), restore `keys/` back into the data volume at mode 0700 (directory) and 0600 (file) owned by root, and start the **same image version**. Do **not** set `LETTA_ENCRYPTION_KEY` when restoring an image install whose `keys/` you restored — the key file is reused as-is. If you do set one, it must hold the **same** key as the file: a different key is a key-resolution refusal, not maintenance mode — the preflight stops with its error code and the container stops with an error naming both key sources. Upgrade afterwards in the usual way: migrations run at startup. **App credentials don't work yet: see "After a restore" below.**
 
 ## External Postgres
 
-Use your database's normal backup (`pg_dump -Fc`, or your managed service's snapshots), plus the `/data/letta` volume (without `keys/`), plus `keys.tgz` if you run the image, or your copy of `LETTA_ENCRYPTION_KEY`. On restore into a database that already holds rows (an upgrade in place, a failed migration), reset the schema first — drop and recreate the public schema — before `pg_restore`, so the dump's objects land cleanly; then start Theta against the restored database with the same key; migrations run at startup.
+Use your database's normal backup (`pg_dump -Fc`, or your managed service's snapshots), plus the `/data/letta` volume (without `keys/`, and with the file `RESTORED`: the `data.tgz` command above), plus `keys.tgz` if you run the image, or your copy of `LETTA_ENCRYPTION_KEY`. On restore into a database that already holds rows (an upgrade in place, a failed migration), reset the schema first — drop and recreate the public schema — before `pg_restore`, so the dump's objects land cleanly; then start Theta against the restored database with the same key; migrations run at startup.
+
+## After a restore: app credentials wait for a person
+
+A backup brings old app credentials back, also those that somebody revoked after it was made. So after a restore, every app gets a
+403 with the code `credential_awaiting_confirmation` until a person has looked at the list. The admin can work as always, except that no
+batch goes on until then. Batches that were running when the backup was made end as failed, because their results may have been used
+already.
+
+```bash
+# show the list
+docker exec <container> theta deployment confirm-credentials
+
+# say which ones stay and which ones go. Every one has to be named, or nothing is changed (exit code 2).
+# The name of the list stands above it, so an old list can't confirm a later restore
+docker exec <container> theta deployment confirm-credentials --list <name> --keep <id> --keep <id> --revoke <id>
+
+# or keep all that are shown. It asks at the terminal
+docker exec -it <container> theta deployment confirm-credentials --keep-all
+```
+
+The list shows the state of the backup: **a credential that you revoked after the backup looks good in it.** Compare it with your
+own records before you confirm. Also look at the organization: if you took one away from an app, the backup has given it back.
+
+**This also comes back with a backup, and nothing waits for you to look at it:**
+
+| What | Look at |
+|---|---|
+| Ended apps | an app that you ended after the backup is active again. Revoke its credentials here, and end it again |
+| Identity settings of an app | a signing key or an issuer that you removed is trusted again |
+| Network access of tools | a tool whose access you withdrew has it again |
+| Settings of single agents, tool policies, attached tools | something you forbade is allowed again |
+| Provider keys, MCP servers, environment variables | a secret that you deleted or replaced is used again. Revoke it at the provider, too |
+| Open approvals | a call that was decided already can be decided a second time |
+| Users, agents, messages | what you deleted is there again. If you had to delete personal data, delete it again |
+| The generated admin password | the one from the backup counts again |
+
+### How the server knows
+
+1. **The file `RESTORED`** in the data volume. The backup commands above put it into the archive. The server looks for it at its
+   start, before the first request, and deletes it.
+2. **A counter.** It goes up every minute, in the database and in the file `restore-check.json` in the data volume. If the database
+   is more than five minutes behind the file or the running server, somebody put it back. Every wait moves the counter far ahead, so
+   the same database put back a second time is noticed, too.
+3. **You say so**, on a running server: `docker exec <container> theta deployment mark-restored`
+
+**Make the file yourself, before the first start,** if you restore a backup from before 0.16.46, a snapshot of a machine or of both
+volumes, or a copied volume:
+
+```bash
+docker run --rm --entrypoint sh -v <data-volume>:/v <image> -c "date -u +%FT%T.%NZ > /v/RESTORED"
+```
+
+If you move a server on purpose and nothing was revoked meanwhile, you can delete the file from the volume before the start.
+
+**A stop of more than an hour only gives a warning**, in the log and for a week in `GET /v1/admin/posture`, because it can be a
+restored snapshot or just a long weekend. With `LETTA_CONFIRM_AFTER_LONG_STOP=true`, app credentials wait after such a stop, too.
+
+**What it doesn't notice:** a snapshot of a machine or of both volumes if nobody makes the file; a database that was put back with a new
+or empty data volume; a database that was put back by five minutes or less; and a restore of single tables. Then use `mark-restored`. Stop every server before you restore a database.
 
 ## Losing the key
 

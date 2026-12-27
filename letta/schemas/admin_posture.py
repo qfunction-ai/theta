@@ -18,6 +18,8 @@ class AdminPosture(BaseModel):
     landlock_abi: int | None = None
     landlock_net_rules_enforced: bool | None = None
     audit_write_failures: int | None = None
+    # {"waiting": {"since", "reason", "credentials"} or None, "long_stop": when the last long stop ended, for a week}
+    restore: dict | None = None
     sandbox_reduced_isolation: bool | None = None
 
     # the derived public signal, repeated here for convenience

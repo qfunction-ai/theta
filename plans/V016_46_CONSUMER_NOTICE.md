@@ -437,3 +437,10 @@ conversation is free. A no works as always.
 error, whatever address it uses. Until now it started if `HOST` was `127.0.0.1`. But the address inside a container doesn't
 say who can reach it. Remove the setting and set `LETTA_SERVER_PASSWORD`. A server that you start from source still accepts
 the setting on `127.0.0.1`.
+
+**After a restore, app credentials wait for a person.** A backup brings old app credentials back, also those that somebody revoked
+after it was made. So after a restore every app gets a 403 with the code `credential_awaiting_confirmation`, until a person has
+looked at the list on the server with `theta deployment confirm-credentials`. The admin can work as always. Batches that were running
+when the backup was made end as failed. **Use the new backup commands** in `docs/backup-restore.md`: they put the file `RESTORED` into
+the archive, and that's how the server knows. For older backups and for snapshots, make that file yourself before the first start. A
+stop of more than an hour only gives a warning; `LETTA_CONFIRM_AFTER_LONG_STOP=true` makes app credentials wait after it, too.

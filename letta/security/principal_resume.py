@@ -32,7 +32,10 @@ async def principal_allowed(principal_id: Optional[str], organization_id: Option
         return True
 
     from letta.orm.app_security_managers import AppOrganizationManager, AppPrincipalManager
+    from letta.security.restore_wait import current_wait
 
+    if await current_wait():
+        return False
     app_id = principal_id[len(APP_PREFIX) :]
     app = await AppPrincipalManager().get(app_id)
     if app is None or app.status != "active":
@@ -63,14 +66,19 @@ async def record_refused_principal(principal_id: str, organization_id: Optional[
     work. The event names the app by its
     id, as every other event does, and carries no detail."""
     from letta.security.audit import Attribution, AuditLogger, audit_log
+    from letta.security.restore_wait import current_wait
 
+    try:
+        reason = "restore_wait" if await current_wait() else "app_revoked_or_detached"
+    except Exception:
+        reason = "unknown"
     scope = "app" if principal_id and principal_id.startswith(APP_PREFIX) else ("deployment" if principal_id == "admin" else None)
     # audit_log never raises: a lost event must not turn the refusal into a pass
     await audit_log(
         AuditLogger(),
         organization_id=organization_id,
         event_type="background_work_principal_refused",
-        event_data={"reason": "app_revoked_or_detached"},
+        event_data={"reason": reason},
         run_id=run_id,
         scope="organization",
         attribution=Attribution(principal_id=principal_id.removeprefix(APP_PREFIX) if principal_id else None, idp_issuer=None, idp_subject=None, principal_scope=scope),

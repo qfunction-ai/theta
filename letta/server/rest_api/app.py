@@ -272,6 +272,13 @@ async def lifespan(app_: FastAPI):
     from letta.cli.deployment_cli import verify_key_check_async
 
     await verify_key_check_async()
+
+    # before the first request and before any job. If the database doesn't answer, the server doesn't start.
+    from letta.security.restore_wait import RestoreWatch
+
+    restore_watch = RestoreWatch(settings.letta_dir)
+    await restore_watch.at_start()
+
     global server
     await server.init_async(init_with_default_org_and_user=not settings.no_default_actor)
 
@@ -303,6 +310,8 @@ async def lifespan(app_: FastAPI):
         logger.info(f"[Worker {worker_id}] Provider trace retention initialized")
     except Exception as e:
         logger.error(f"[Worker {worker_id}] Provider trace retention initialization failed: {type(e).__name__}", exc_info=True)
+
+    restore_watch_task = restore_watch.start_counting()
 
     # provider trace capture is OFF by default. Say so, loudly,
     # when it is ON: the raw provider request and response are recorded.
@@ -370,6 +379,8 @@ async def lifespan(app_: FastAPI):
     # cancel the scan task on shutdown (strong reference held above).
     if _stored_secret_scan_task is not None and not _stored_secret_scan_task.done():
         _stored_secret_scan_task.cancel()
+
+    restore_watch_task.cancel()
 
     # Cleanup on shutdown
     set_readiness_state(reason="draining", source="lifespan_shutdown")

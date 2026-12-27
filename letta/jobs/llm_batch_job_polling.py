@@ -201,6 +201,11 @@ async def poll_running_llm_batches(server: "SyncServer") -> List[LettaBatchRespo
       6. Bulk update all matching LLMBatchItem records by (batch_id, agent_id)
       7. Log telemetry about success/fail
     """
+    from letta.security.restore_wait import current_wait
+
+    if await current_wait():
+        return []
+
     # Initialize metrics tracking
     metrics = BatchPollingMetrics()
 
@@ -299,12 +304,14 @@ async def poll_running_llm_batches(server: "SyncServer") -> List[LettaBatchRespo
             # launch them all at once
             async def get_and_resume(batch_id):
                 batch = await server.batch_manager.get_llm_batch_job_by_id_async(batch_id)
+                if batch.status != JobStatus.completed:
+                    return None  # somebody ended it while the provider was asked
                 return await _resume(batch)
 
             tasks = [get_and_resume(bid) for bid, *_ in completed]
             new_batch_responses = await asyncio.gather(*tasks, return_exceptions=True)
 
-            return new_batch_responses
+            return [response for response in new_batch_responses if response is not None]
         else:
             logger.info("[Poll BatchJob] No item-level updates needed.")
 

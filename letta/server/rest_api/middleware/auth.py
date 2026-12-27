@@ -29,6 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from letta.log import get_logger
+from letta.security import restore_wait
 from letta.server.rest_api.principal import Principal
 
 logger = get_logger(__name__)
@@ -113,6 +114,14 @@ def _the_refusal_body(request, the_status: int) -> dict:
 
     the_type, the_message = _THE_SURFACE_ERRORS.get(the_status, ("error", "the request could not be processed"))
     return {"error": {"type": the_type, "message": the_message}}
+
+
+def _waits_for_a_person(request) -> dict:
+    text = f"This server was restored from a backup. App credentials work again when a person has run `{restore_wait.COMMAND}` on the server."
+    body = _the_refusal_body(request, 403)
+    if "error" in body:  # the OpenAI-compatible routes
+        return {"error": {**body["error"], "code": restore_wait.CODE, "message": text}}
+    return {"detail": text, "error_code": restore_wait.CODE}
 
 
 async def _record_credential_refusal(request, reason: str, app_id: str | None = None) -> None:
@@ -235,7 +244,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
             # no cache: verify() reads the row every request, so a revoked
             # credential or a revoked app fails on its very next request
-            row = await AppCredentialManager().verify(token)
+            # The wait is read first: if it ends between the two, the credentials that somebody revoked with it are revoked by now.
+            # "Last used" stays as it was in the backup, because a person decides by it.
+            waits = await restore_wait.current_wait()
+            row = await AppCredentialManager().verify(token, note_use=not waits)
             if row is not None:
                 # a detached app (no attached organization) resolves to 401,
                 # like a revoked one
@@ -243,6 +255,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 if not attachments:
                     await _record_credential_refusal(request, "app_detached", app_id=row.app_id)
                     return JSONResponse(content=_the_refusal_body(request, 401), status_code=401)
+                # after a restore. Only somebody with a whole valid credential learns about it.
+                if waits:
+                    return JSONResponse(content=_waits_for_a_person(request), status_code=403)
                 request.state.principal = Principal(kind="app", app_id=row.app_id, credential_id=row.id)
                 # mounts (static files) never run route dependencies, so the
                 # app principal must be refused here on any path outside the

@@ -46,6 +46,9 @@ class SecurityEventType(str, Enum):
     PROVIDER_TRACE_RETENTION = "provider_trace_retention"
     # old security events were deleted: how many, and up to which date
     SECURITY_EVENT_RETENTION = "security_event_retention"
+    # app credentials wait for a person after a restore, and a person has looked at them
+    RESTORE_WAIT_STARTED = "restore_wait_started"
+    RESTORE_WAIT_ENDED = "restore_wait_ended"
     TOOL_APPROVAL_REQUESTED = "tool_approval_requested"
     # the answer: the event carries who gave it, and not the reason they wrote
     TOOL_APPROVAL_GRANTED = "tool_approval_granted"
