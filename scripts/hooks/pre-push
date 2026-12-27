@@ -75,10 +75,26 @@ resolve_test_folder() {
   fi
 }
 
-# check_commit NEW OLD: run every check on commit NEW, with OLD (the remote's
+# Rules about the whole tree. They take seconds, and they're what a change elsewhere breaks most often.
+QUICK_TESTS="test_audit_attribution_ast.py test_no_text_in_log_lines.py test_org_column_walk.py test_declared_imports.py test_migration_test_workflow.py test_ci_self_checks.py test_backup_witness.py"
+
+# tests_of WT FOLDER REF CHANGED: print what pytest runs in the worktree. Everything, except for refs/heads/stage/*, which is a private
+# hand-over for review and never a release: there, it's the changed test files and the quick ones. A push to any other branch runs all.
+tests_of() {
+  local _f
+  case "$3" in
+    refs/heads/stage/*)
+      { for _f in ${QUICK_TESTS}; do echo "$2/${_f}"; done
+        printf '%s\n' "$4" | grep -E "^($2|tests/runner|tests/setup)/test_[^/]*\.py$|^tests/test_v041_[^/]*\.py$" || true
+      } | sort -u | while IFS= read -r _f; do if [ -f "$1/${_f}" ]; then echo "${_f}"; fi; done ;;
+    *) (cd "$1" && ls tests/test_v041_*.py "$2"/*.py 2>/dev/null) || true ;;
+  esac
+}
+
+# check_commit NEW OLD REF: run every check on commit NEW, with OLD (the remote's
 # current tip for this ref, possibly empty or all-zero) as the baseline.
 check_commit() {
-  local _new="$1" _old="${2:-}" _base="" WT="" _bwt="" changed="" f _c
+  local _new="$1" _old="${2:-}" _ref="${3:-}" _base="" WT="" _bwt="" changed="" f _c
   if [ -n "${_old}" ] && [ "${_old}" != "${ZERO}" ] && git cat-file -e "${_old}^{commit}" 2>/dev/null; then
     _base="${_old}"
   else
@@ -160,10 +176,17 @@ check_commit() {
 
   echo "pre-push pytest on ${_new:0:9}:"
   (cd "${WT}" && ls tests/test_v041_*.py 2>/dev/null | wc -l | xargs echo "v041 test files:") || true
-  local _pt_out _pytest_rc _now _bl _new_fail
+  local _pt_out _pytest_rc _now _bl _new_fail _tests
+  _tests="$(tests_of "${WT}" "${TF}" "${_ref}" "${changed}")"
+  if [ -z "${_tests}" ]; then
+    echo "pre-push: no test files found in ${_new:0:9} — refusing to push unchecked" >&2
+    exit 1
+  fi
+  echo "pre-push: $(printf '%s\n' "${_tests}" | wc -l | tr -d ' ') test file(s) for ${_ref:-a run by hand}"
   _pt_out="$(mktemp)"
   set +e  # P0-10: the pytest exit code and empty greps are handled explicitly below
-  ( cd "${WT}" && PYTHONPATH="${WT}" "$PY" -m pytest tests/test_v041_*.py "${TF}"/*.py -q --no-header -p no:cacheprovider -rfE ) > "${_pt_out}" 2>&1
+  # shellcheck disable=SC2086  # a list of paths without spaces
+  ( cd "${WT}" && PYTHONPATH="${WT}" "$PY" -m pytest ${_tests} -q --no-header -p no:cacheprovider -rfE ) > "${_pt_out}" 2>&1
   _pytest_rc=$?
   set -e
   tail -1 "${_pt_out}"
@@ -191,9 +214,14 @@ check_commit() {
       echo "pytest FAILED on ${_new:0:9} (the baseline ${_base:0:9} has neither tests/security nor tests/reviewer — no baseline comparison possible)" >&2
       exit 1
     fi
-    set +e
-    ( cd "${_bwt}" && PYTHONPATH="${_bwt}" "$PY" -m pytest tests/test_v041_*.py "${TF_BL}"/*.py -q --no-header -p no:cacheprovider -rfE ) > "${_bwt}.out" 2>&1
-    set -e
+    _tests="$(tests_of "${_bwt}" "${TF_BL}" "${_ref}" "$(printf '%s\n' "${changed}" | sed "s|^${TF}/|${TF_BL}/|")")"
+    : > "${_bwt}.out"
+    if [ -n "${_tests}" ]; then  # empty: every test that failed is a new one
+      set +e
+      # shellcheck disable=SC2086
+      ( cd "${_bwt}" && PYTHONPATH="${_bwt}" "$PY" -m pytest ${_tests} -q --no-header -p no:cacheprovider -rfE ) > "${_bwt}.out" 2>&1
+      set -e
+    fi
     _bl="$(grep -E '^(FAILED|ERROR) ' "${_bwt}.out" | sed -E "s| - .*||; s|^FAILED ${TF_BL}/|FAILED ${TF}/|; s|^ERROR ${TF_BL}/|ERROR ${TF}/|" | sort -u || true)"
     _new_fail="$(comm -23 <(printf '%s\n' "${_now}") <(printf '%s\n' "${_bl}"))"
     if [ -n "${_new_fail}" ]; then
@@ -266,9 +294,11 @@ while read -r _lref _lsha _rref _rsha; do
     echo "pre-push: ${_rref} is being deleted — nothing to check"
     continue
   fi
-  case "${_seen}" in *" ${_lsha} "*) continue ;; esac
-  _seen="${_seen}${_lsha} "
-  check_commit "${_lsha}" "${_rsha}"
+  # the same commit for a stage ref and for another one: each has its own set of tests
+  case "${_rref}" in refs/heads/stage/*) _key="${_lsha}:stage" ;; *) _key="${_lsha}" ;; esac
+  case "${_seen}" in *" ${_key} "*) continue ;; esac
+  _seen="${_seen}${_key} "
+  check_commit "${_lsha}" "${_rsha}" "${_rref}"
 done
 if [ "${_refs}" -eq 0 ]; then
   # Run by hand (no refs on stdin): check HEAD against origin/main.

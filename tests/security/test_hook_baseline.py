@@ -67,14 +67,14 @@ def toy(tmp_path):
         git("commit", "-qm", msg)
         return git("rev-parse", "HEAD")
 
-    def push(remote_sha):
+    def push(remote_sha, ref="refs/heads/x"):
         head = git("rev-parse", "HEAD")
         env = dict(clean_env)
         env["PYTHON"] = str(shim)
         return subprocess.run(
             ["bash", "scripts/hooks/pre-push"],
             cwd=repo,
-            input=f"refs/heads/x {head} refs/heads/x {remote_sha}\n",
+            input=f"refs/heads/x {head} {ref} {remote_sha}\n",
             capture_output=True,
             text=True,
             env=env,
@@ -346,3 +346,58 @@ def test_a_new_failure_in_the_moved_folder_still_blocks(tmp_path):
     r = toy.push(base)
     assert r.returncode == 1, r.stdout + r.stderr
     assert "NEW failure" in r.stderr and "test_y" in r.stderr, r.stdout + r.stderr
+
+
+# --- refs/heads/stage/*: a private hand-over for review ---
+
+STAGE = "refs/heads/stage/0123456789ab"
+
+
+def test_a_stage_push_runs_the_changed_tests_and_the_quick_ones(toy):
+    """The complete set takes 25 minutes, and it runs before every push to a release branch anyway."""
+    base = toy.commit(
+        {"tests/test_v041_a.py": PASS_T, "tests/reviewer/test_slow.py": "raise SystemExit('the slow one ran')\n", "tests/reviewer/test_no_text_in_log_lines.py": PASS_T}, "base"
+    )
+    toy.commit({"tests/reviewer/test_mine.py": PASS_T, "letta_x.py": "X = 1\n"}, "work")
+    r = toy.push(base, STAGE)
+    assert r.returncode == 0 and "2 test file(s)" in r.stdout and "2 passed" in r.stdout, r.stdout + r.stderr
+    everything = toy.push(base)
+    assert everything.returncode == 1, "any other branch gets all of them"
+
+
+@pytest.mark.parametrize("file", ["tests/reviewer/test_mine.py", "tests/test_v041_b.py", "tests/reviewer/test_audit_attribution_ast.py"])
+def test_a_stage_push_with_a_failing_test_is_refused(toy, file):
+    base = _base(toy, v041=PASS_T)
+    toy.commit({file: "def test_new():\n    assert False\n"}, "work")
+    r = toy.push(base, STAGE)
+    assert r.returncode == 1 and "NEW failure" in r.stderr
+
+
+def test_a_quick_test_that_failed_before_does_not_stop_a_stage_push(toy):
+    base = toy.commit({"tests/test_v041_a.py": PASS_T, "tests/reviewer/test_org_column_walk.py": PRE_FAIL}, "base")
+    toy.commit({"tests/reviewer/test_mine.py": PASS_T}, "work")
+    r = toy.push(base, STAGE)
+    assert r.returncode == 0 and "all present at the remote tip" in r.stdout
+
+
+@pytest.mark.parametrize("ref", ["refs/heads/main", "refs/heads/theta/next-release", "refs/heads/theta/stage/x", "refs/tags/stage/x", "refs/heads/stages/x"])
+def test_only_a_stage_ref_is_a_stage_ref(toy, ref):
+    base = _base(toy, v041=PASS_T)
+    toy.commit({"tests/reviewer/test_r.py": "def test_ok():\n    assert False\n", "a.py": "A = 1\n"}, "breaks an old test")
+    toy.commit({"a.py": "A = 2\n"}, "more")
+    r = toy.push(base, ref)
+    assert r.returncode == 1 and "NEW failure" in r.stderr
+
+
+def test_the_same_commit_for_both_gets_both(toy):
+    base = toy.commit({"tests/test_v041_a.py": PASS_T, "tests/reviewer/test_no_text_in_log_lines.py": PASS_T, "tests/reviewer/test_old.py": "raise SystemExit(1)\n"}, "base")
+    head = toy.commit({"a.py": "A = 1\n"}, "work")
+    r = toy.push(base, f"{STAGE} {base}\nrefs/heads/x {head} refs/heads/main")
+    assert r.returncode == 1 and r.stdout.count("test file(s) for") == 2
+
+
+def test_a_stage_push_with_nothing_to_run_is_refused(toy):
+    base = _base(toy, v041=PASS_T)
+    toy.commit({"a.py": "A = 1\n"}, "work")
+    r = toy.push(base, STAGE)
+    assert r.returncode == 1 and "no test files found" in r.stderr

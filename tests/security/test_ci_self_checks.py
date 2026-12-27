@@ -52,8 +52,8 @@ def _runs_the_set(run: str) -> bool:
 
 def test_ci_runs_the_pre_push_test_set_on_release_branches():
     hook = HOOK.read_text()
-    hook_sets = re.findall(r"-m pytest (tests/test_v041_\*\.py \"\$\{(\w+)\}\"/\*\.py)", hook)
-    assert len(hook_sets) == 2, f"expected the hook's two pytest runs (pushed and baseline), found {hook_sets}"
+    assert '*) (cd "$1" && ls tests/test_v041_*.py "$2"/*.py' in hook, "for every branch but stage/*, the hook runs all of these files"
+    assert len(re.findall(r"-m pytest \$\{_tests\} ", hook)) == 2, "expected the hook's two pytest runs (pushed and baseline)"
     hook_text = hook.replace(" ", "")
     assert 'if[-d"$1/tests/security"];then\necho"tests/security"\nelif[-d"$1/tests/reviewer"];then\necho"tests/reviewer"' in hook_text, (
         "the hook resolves tests/security first, then tests/reviewer"
