@@ -351,9 +351,16 @@ def create_venv_for_local_sandbox(sandbox_dir_path: str, venv_path: str, env: Di
         raise RuntimeError(f"Failed to set up the virtual environment: {e}")
 
 
+class _OwnPartsOnly(JsonSchemaParser):
+    """A schema that refers only to its own parts. The parser would open what lies outside, a file or an address."""
+
+    def _get_ref_body(self, resolved_ref: str) -> dict:
+        raise ValueError("The schema of the arguments can only refer to its own parts, for example with #/$defs/name.")
+
+
 def add_imports_and_pydantic_schemas_for_args(args_json_schema: dict) -> str:
     data_model_types = get_data_model_types(DataModelType.PydanticV2BaseModel, target_python_version=PythonVersion.PY_311)
-    parser = JsonSchemaParser(
+    parser = _OwnPartsOnly(
         str(args_json_schema),
         data_model_type=data_model_types.data_model,
         data_model_root_type=data_model_types.root_model,
