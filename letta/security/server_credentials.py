@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
+from letta.security.password_files import password_of
+
 logger = logging.getLogger(__name__)
 
 # Registered once at app startup (resolve_server_password). Empty until then
@@ -40,7 +42,7 @@ def server_is_insecure() -> bool:
 
 
 def resolve_server_password() -> str:
-    """LETTA_SERVER_PASSWORD if set, else the persisted password file, else a
+    """LETTA_SERVER_PASSWORD or the file that LETTA_SERVER_PASSWORD_FILE names, else the persisted password file, else a
     fresh generation (persisted best-effort so it survives restarts — v0.16.39).
 
     Precedence: env var wins over the file; the file wins over generation; an
@@ -48,7 +50,7 @@ def resolve_server_password() -> str:
     Registered module-level.
     """
     global _server_password
-    env_pw = os.getenv("LETTA_SERVER_PASSWORD")
+    env_pw = password_of("LETTA_SERVER_PASSWORD", os.getenv("LETTA_SERVER_PASSWORD"), os.getenv("LETTA_SERVER_PASSWORD_FILE"))
     if env_pw:
         _server_password = env_pw
         return _server_password
@@ -74,7 +76,7 @@ def db_password_is_legacy_default() -> bool:
     resolved = getattr(settings, 'pg_password', None)
     if not resolved:
         try:
-            from urllib.parse import urlparse, uses_netloc
+            from urllib.parse import urlparse
 
             uri = settings.letta_pg_uri
             parsed = urlparse(str(uri))

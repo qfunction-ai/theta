@@ -20,7 +20,8 @@ if settings.database_engine is DatabaseChoice.POSTGRES:
 
     sync_pg_uri = get_database_uri_for_context(settings.letta_pg_uri, "alembic")
 
-    config.set_main_option("sqlalchemy.url", sync_pg_uri)
+    # configparser reads this value, and there a single % begins the name of another one
+    config.set_main_option("sqlalchemy.url", sync_pg_uri.replace("%", "%%"))
     # v0.16.42 S-16: never print the password. This line runs on every server start
     # (startup.sh runs `alembic upgrade head`), so the full URI reached the container
     # log, and from there any log collector.

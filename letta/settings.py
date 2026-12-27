@@ -5,13 +5,14 @@ from pathlib import Path
 from typing import Literal, Optional
 from urllib.parse import quote
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Load config file and apply to environment before settings are created
 # This allows YAML config values to be picked up by pydantic-settings
 from letta.config_file import apply_config_to_env
 from letta.schemas.enums import SandboxType
+from letta.security.password_files import PasswordFileError, password_of
 from letta.services.summarizer.enums import SummarizationMode
 
 apply_config_to_env()
@@ -524,6 +525,19 @@ class Settings(BaseSettings):
             raise ValueError("arg_validation_mode must be 'audit' or 'deny'")
         return v
 
+    @model_validator(mode="after")
+    def _passwords_from_files(self):
+        """The value goes into the setting itself, so nothing else has to know where it came from. It's in no environment."""
+        if self.pg_password_file:
+            if self.pg_uri:
+                raise PasswordFileError("LETTA_PG_URI and LETTA_PG_PASSWORD_FILE are both set. Set only one of them.")
+            missing = [f"LETTA_{name.upper()}" for name in ("pg_host", "pg_port", "pg_user", "pg_db") if not getattr(self, name)]
+            if missing:  # or it would start with SQLite and forget everything at the next start
+                raise PasswordFileError(f"LETTA_PG_PASSWORD_FILE needs {', '.join(missing)}, too.")
+        self.pg_password = password_of("LETTA_PG_PASSWORD", self.pg_password, self.pg_password_file)
+        self.redis_password = password_of("LETTA_REDIS_PASSWORD", self.redis_password, self.redis_password_file)
+        return self
+
     # the tool-result / file-content data labels at request render
     # (defaults on; off restores the pre-label bodies exactly)
     label_tool_results: bool = True
@@ -608,7 +622,8 @@ class Settings(BaseSettings):
     # database configuration
     pg_db: Optional[str] = None
     pg_user: Optional[str] = None
-    pg_password: Optional[str] = None
+    pg_password: Optional[str] = Field(default=None, repr=False)
+    pg_password_file: Optional[str] = None  # one line of text (letta/security/password_files.py)
     pg_host: Optional[str] = None
     pg_port: Optional[int] = None
     pg_uri: Optional[str] = default_pg_uri  # option to specify full uri
@@ -626,7 +641,8 @@ class Settings(BaseSettings):
     redis_port: Optional[int] = Field(default=6379, description="Port for Redis instance")
     # v0.16.41: internal Redis runs with a generated password
     # (loopback bind). The env var is LETTA_REDIS_PASSWORD.
-    redis_password: Optional[str] = Field(default=None, description="Password for Redis instance")
+    redis_password: Optional[str] = Field(default=None, repr=False, description="Password for Redis instance")
+    redis_password_file: Optional[str] = None
 
     plugin_register: Optional[str] = None
 
@@ -869,7 +885,7 @@ class Settings(BaseSettings):
         if self.pg_uri:
             return self.pg_uri
         elif self.pg_db and self.pg_user and self.pg_password and self.pg_host and self.pg_port:
-            return f"postgresql+pg8000://{self.pg_user}:{self.pg_password}@{self.pg_host}:{self.pg_port}/{self.pg_db}"
+            return f"postgresql+pg8000://{self.pg_user}:{quote(self.pg_password, safe='')}@{self.pg_host}:{self.pg_port}/{self.pg_db}"
         else:
             # v0.16.44: in the single-container internal-Postgres layout the
             # password lives in a 0600 file (startup.sh writes it); a
@@ -888,7 +904,7 @@ class Settings(BaseSettings):
         if self.pg_uri:
             return self.pg_uri
         elif self.pg_db and self.pg_user and self.pg_password and self.pg_host and self.pg_port:
-            return f"postgresql+pg8000://{self.pg_user}:{self.pg_password}@{self.pg_host}:{self.pg_port}/{self.pg_db}"
+            return f"postgresql+pg8000://{self.pg_user}:{quote(self.pg_password, safe='')}@{self.pg_host}:{self.pg_port}/{self.pg_db}"
         else:
             return None
 
