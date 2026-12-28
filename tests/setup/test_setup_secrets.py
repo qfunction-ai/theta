@@ -246,6 +246,37 @@ def test_a_backup_in_which_one_is_missing(place, tmp_path, name):
     assert other.all() == before, "nothing was made"
 
 
+@pytest.mark.parametrize("name", ["keys/admin", "server/admin"])
+def test_a_link_to_the_right_content(place, tmp_path, name):
+    """Whoever owns the file behind it could change the secret later, or read it."""
+    place.start()
+    (tmp_path / "elsewhere").write_text((place.folder / name).read_text())
+    (place.folder / name).unlink()
+    (place.folder / name).symlink_to(tmp_path / "elsewhere")
+    assert place.start().returncode == 1
+
+
+def test_a_strict_umask(place):
+    """The rights are the same, however the program was started."""
+    before = os.umask(0o777)
+    try:
+        assert place.start().returncode == 0
+    finally:
+        os.umask(before)
+    assert {stat.S_IMODE((place.folder / "server" / n).stat().st_mode) for n in ("admin", "redis")} == {0o440}
+
+
+@pytest.mark.parametrize("new", ["", "admin"])
+def test_a_lost_original_whose_copy_is_there(place, new):
+    """The copies are made after all originals. So whatever else lies there, this one existed once, and is in use."""
+    place.start()
+    (place.folder / "keys" / "admin").unlink()
+    (place.folder / "keys" / ".begun").touch()
+    before = place.all()
+    done = place.start(**{"THETA_NEW_SECRETS": new})
+    assert done.returncode == 1 and "admin" in done.stderr and place.all() == before
+
+
 @pytest.mark.skipif(not ROOT, reason="needs root")
 def test_another_user_number(place):
     """Its content is right, but the service couldn't read it any more."""

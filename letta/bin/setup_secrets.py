@@ -130,19 +130,14 @@ def folders():
 
 
 def missing_ones(listing, added):
-    """The originals that are missing, and whether they may be made. Only a first start may make one: it writes the marker `keys/.begun` and removes it when all are there."""
-    missing = [name for name in list(SECRETS) + list(added) if name not in listing["keys"]]
-    if not missing:
-        return []
-    the_new = [name for name in missing if name in added]  # a new secret may always be made
-    missing = [name for name in missing if name not in added]
-    if not missing:
-        return the_new
-    if BEGUN in listing["keys"]:
-        return missing + the_new
-    if listing["keys"] or any(name in listing[who] for who in WHO_GETS_WHAT for name in missing):
-        refuse(f"the original {', '.join(missing)} in the folder keys is missing, and it belongs in from the backup.")
-    return missing + the_new
+    """The originals that are missing and may be made: all of them at a first start, also if that one was interrupted, and later only new ones."""
+    missing = [name for name in SECRETS if name not in listing["keys"]]
+    lost = [name for name in missing if any(name in listing[who] for who in WHO_GETS_WHAT)]  # the copies come last, so this one was there
+    if listing["keys"] and BEGUN not in listing["keys"]:
+        lost = [name for name in missing if name in lost or name not in added]
+    if lost:
+        refuse(f"the original {', '.join(lost)} in the folder keys is missing, and it belongs in from the backup.")
+    return missing
 
 
 def main():
@@ -150,28 +145,22 @@ def main():
     added = new_secrets()
     folder, listing = folders()
     keys = folder / "keys"
-    wanted = list(SECRETS) + list(added)
 
     # the originals: made if they may be, and root's and only root's
     for name, path in listing["keys"].items():
         if name != BEGUN and not THE_SHAPE.fullmatch(read_file(path)):
             refuse(f"the original {name} is broken: it is not 64 hexadecimal characters.")
     missing = missing_ones(listing, added)
-    if missing:
-        if BEGUN not in listing["keys"]:
-            write_file(keys / BEGUN, "", ORIGINAL_MODE, None)
-        for name in missing:
-            write_file(keys / name, secrets.token_hex(32), ORIGINAL_MODE, None)
+    if not listing["keys"]:
+        write_file(keys / BEGUN, "", ORIGINAL_MODE, None)
+    for name in missing:
+        write_file(keys / name, secrets.token_hex(32), ORIGINAL_MODE, None)
+    (keys / BEGUN).unlink(missing_ok=True)
     os.chmod(keys, ORIGINALS_MODE)
     give_the_group(keys, 0)
-    for name in wanted:
-        path = keys / name
-        if path.exists():
-            os.chmod(path, ORIGINAL_MODE)
-            give_the_group(path, 0)
-    marker = keys / BEGUN
-    if marker.exists() and all((keys / name).exists() for name in wanted):
-        marker.unlink()
+    for name in SECRETS:
+        os.chmod(keys / name, ORIGINAL_MODE)
+        give_the_group(keys / name, 0)
 
     # the copies of the secrets that each service needs
     made = 0
