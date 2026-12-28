@@ -28,6 +28,9 @@ read the keys: choose two free numbers and put them into the Compose file and th
 
 Whoever may use Docker on this machine is an administrator in effect and can read every key.
 
+On a rented server at AWS, set the metadata service to version 2 with a **hop limit of 1** (Actions, Instance settings, Modify instance
+metadata options). New images come with 2, and then a container can ask for the server's own rights at AWS.
+
 **2. The settings.** Copy `.env.example` to `.env` and fill it in. In `docker-compose.yml`, replace both `PIN_ME` with
 the digests of the images that you checked. `docker buildx imagetools inspect <image>:<tag>` shows a digest. The name of the
 proxy's image is `nginx/nginx-unprivileged`: under its former name, `nginxinc/…`, no newer versions have come since October 2026.
