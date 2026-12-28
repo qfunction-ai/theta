@@ -98,9 +98,11 @@ jobs:
         env:
           LETTA_TESTS_LETTA_DIR: /tmp/letta-tests
         run: |
-          # the folder is tests/security after the test-folder rename, tests/reviewer before it
-          T=tests/security; [ -d "$T" ] || T=tests/reviewer
-          uv run --frozen pytest tests/test_v041_*.py "$T"/*.py -q --no-header -p no:cacheprovider -rfE
+          PYTEST="uv run --frozen pytest" bash scripts/checks/ci_tests.sh host
+
+      - name: The container for tools
+        shell: bash
+        run: bash scripts/checks/ci_tests.sh runner
 
       - name: Rig and evidence self-tests
         shell: bash
@@ -140,6 +142,4 @@ jobs:
         env:
           LETTA_TESTS_LETTA_DIR: /tmp/letta-tests
         run: |
-          # the folder is tests/security after the test-folder rename, tests/reviewer before it
-          T=tests/security; [ -d "$T" ] || T=tests/reviewer
-          uv run --frozen pytest tests/test_v041_*.py "$T"/*.py -q --no-header -p no:cacheprovider -rfE
+          PYTEST="uv run --frozen pytest" bash scripts/checks/ci_tests.sh host
