@@ -105,7 +105,7 @@ def _pg_parts():
     u = urlparse(_pg_base())
     return {
         "user": u.username or "postgres",
-        "password": u.password or "",
+        "password": u.password or "any",  # a Postgres that asks for none takes every one, and a password file can't be empty
         "host": u.hostname or "localhost",
         "port": u.port or 5432,
     }
