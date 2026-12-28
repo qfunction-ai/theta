@@ -7,7 +7,10 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import re
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -16,7 +19,7 @@ import pg8000.dbapi
 import pytest
 
 from letta.database.accounts import apply
-from tests.security.conftest import _install_db, _pg_parts
+from tests.security.conftest import ROOT, _install_db, _pg_parts
 
 SERVER_PASSWORD, AUDIT_PASSWORD = "5" * 64, "a" * 64
 RESERVED = {"audit_events_deleted": "audit", "audit_gap": "audit", "audit_retention_changed": "migrate", "audit_restored": "audit"}
@@ -115,6 +118,26 @@ def db(fresh_pg):
 def refused(run, *a, words=r"permission denied|must be owner|cannot|not allowed|reserved"):
     with pytest.raises(pg8000.dbapi.Error, match=f"(?i){words}"):
         run(*a)
+
+
+# --- the migration ---------------------------------------------------------------------------------------------------------------
+
+
+def test_the_models_and_the_migrations_agree(fresh_pg):
+    """What CI runs, in a process of its own: the models choose their column types by the database at import."""
+    uri = fresh_pg()
+    env = {**os.environ, "LETTA_PG_URI": uri}
+    for command in ("check", "downgrade -1", "upgrade head", "check"):
+        run = subprocess.run(
+            [sys.executable, "-m", "alembic", *command.split()], cwd=ROOT, env=env, capture_output=True, text=True, timeout=300
+        )
+        assert run.returncode == 0, f"{command}: {(run.stdout + run.stderr)[-1500:]}"
+    # the check doesn't look at views
+    from letta.orm.security_event import SecurityEvent
+
+    db = Database(uri)
+    view = db.owner("SELECT attname::text FROM pg_attribute WHERE attrelid = %s::regclass AND attnum > 0", f"{db.schema}.security_events")
+    assert {name for (name,) in view} == {c.name for c in SecurityEvent.__table__.columns}
 
 
 # --- what the server's account may do --------------------------------------------------------------------------------------------

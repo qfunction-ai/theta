@@ -14,7 +14,8 @@ letta_config = LettaConfig.load()
 # access to the values within the .ini file in use.
 config = context.config
 
-if settings.database_engine is DatabaseChoice.POSTGRES:
+is_postgres = settings.database_engine is DatabaseChoice.POSTGRES
+if is_postgres:
     # Convert PostgreSQL URI to sync format for alembic using common utility
     from letta.database_utils import get_database_uri_for_context
 
@@ -47,6 +48,12 @@ target_metadata = Base.metadata
 # can be acquired:
 # my_important_option = config.get_main_option("my_important_option")
 # ... etc.
+
+
+def include_object(item, name, kind, reflected, compare_to) -> bool:
+    """For `alembic check` and new migrations: the audit log is made in SQL (letta/database/audit.sql), and the model reads it through a view."""
+    table = item if kind == "table" else getattr(item, "table", None)
+    return table is None or (table.schema != "audit" and table.name != "security_events") or not is_postgres
 
 
 def run_migrations_offline() -> None:
@@ -87,7 +94,7 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata, include_schemas=True)
+        context.configure(connection=connection, target_metadata=target_metadata, include_schemas=True, include_object=include_object)
 
         with context.begin_transaction():
             context.run_migrations()
