@@ -734,6 +734,7 @@ def test_the_wait_is_checked_again_under_the_lock(on_postgres):  # noqa: F811
         person.start()
         for _ in range(200):
             time.sleep(0.05)
+            other.execute(text("SELECT pg_stat_clear_snapshot()"))  # otherwise, Postgres shows the first answer until the transaction ends
             if other.execute(
                 text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()")
             ).scalar():
