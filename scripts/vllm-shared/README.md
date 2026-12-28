@@ -29,7 +29,8 @@ read the keys: choose two free numbers and put them into the Compose file and th
 Whoever may use Docker on this machine is an administrator in effect and can read every key.
 
 **2. The settings.** Copy `.env.example` to `.env` and fill it in. In `docker-compose.yml`, replace both `PIN_ME` with
-the digests of the images that you checked.
+the digests of the images that you checked. `docker buildx imagetools inspect <image>:<tag>` shows a digest. The name of the
+proxy's image is `nginx/nginx-unprivileged`: under its former name, `nginxinc/…`, no newer versions have come since October 2026.
 
 **3. Start it,** in this folder: `docker compose up -d`. A large model needs a while; the proxy starts when vLLM is
 ready. The proxy doesn't start if a key is weak, missing or used twice, or if a certificate is missing:

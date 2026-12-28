@@ -45,7 +45,7 @@ services:
   vllm-proxy:
     # The ONLY other service in this overlay. Upstream = the tunnel on the Docker host
     # gateway. The two keys arrive through THIS service's environment (see the header).
-    image: nginxinc/nginx-unprivileged@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    image: nginx/nginx-unprivileged@sha256:b9d79d7aac95e04034fa9db151ec63d82bf3f9dd5fdeca24407901e1e9ff8509
     entrypoint: ["/bin/sh", "/proxy/entrypoint.sh"]
     volumes:
       - ./proxy:/proxy:ro

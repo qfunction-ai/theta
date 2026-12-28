@@ -63,7 +63,7 @@ def test_remote_overlay_exists_and_is_proxy_only():
 
 def test_remote_overlay_pins_nginx_by_digest_no_placeholder():
     text = OVERLAY.read_text()
-    m = re.search(r"image:\s*nginxinc/nginx-unprivileged@sha256:([0-9a-f]{64})", text)
+    m = re.search(r"image:\s*nginx/nginx-unprivileged@sha256:([0-9a-f]{64})", text)
     assert m, "nginx image must be digest-pinned"
     assert "PIN_ME" not in text
     assert re.search(r"image:\s*\S+:[^@\s]+$", text) is None  # no tag-only reference
@@ -502,9 +502,9 @@ def test_local_overlay_proxy_image_is_the_pinned_digest_and_matches_remote():
     session's prep work."""
     local = LOCAL_OVERLAY.read_text()
     remote = OVERLAY.read_text()
-    m_local = re.search(r"image:\s*nginxinc/nginx-unprivileged@sha256:([0-9a-f]{64})", local)
+    m_local = re.search(r"image:\s*nginx/nginx-unprivileged@sha256:([0-9a-f]{64})", local)
     assert m_local, "the local overlay's proxy image must be digest-pinned"
     assert "PIN_ME_NGINX_DIGEST" not in local
-    m_remote = re.search(r"image:\s*nginxinc/nginx-unprivileged@sha256:([0-9a-f]{64})", remote)
+    m_remote = re.search(r"image:\s*nginx/nginx-unprivileged@sha256:([0-9a-f]{64})", remote)
     assert m_remote
     assert m_local.group(1) == m_remote.group(1), (m_local.group(1), m_remote.group(1))
