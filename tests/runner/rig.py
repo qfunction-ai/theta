@@ -15,7 +15,9 @@ import pytest
 
 RUNNER = Path(__file__).resolve().parents[2] / "letta" / "bin" / "tools_runner.py"
 ROOT = os.geteuid() == 0
-SERVER, TOOLS, OTHER = (21001, 1000, 4242) if ROOT else (os.geteuid(),) * 3
+# High numbers, as in the containers of Theta: the kernel counts the processes of a number for the whole machine, so with 1001 those of an
+# ordinary user outside of the container would count against a tool's limit, and it couldn't start
+SERVER, TOOLS, OTHER = (21001, 22000, 4242) if ROOT else (os.geteuid(),) * 3
 _ONE_USER = threading.Lock()
 # exactly what the container has. These tests need more themselves: they look at processes of other users and give files away
 TWO_RIGHTS = ["setpriv", "--bounding-set", "-all,+setuid,+setgid", "--inh-caps", "-all"] if ROOT and shutil.which("setpriv") else []
