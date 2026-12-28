@@ -90,13 +90,4 @@ jobs:
           psql -h localhost -U postgres -d postgres -c 'CREATE DATABASE pg_routed_tests'
           psql -h localhost -U postgres -d pg_routed_tests -c 'CREATE EXTENSION IF NOT EXISTS vector'
           psql -h localhost -U postgres -d template1 -c 'CREATE EXTENSION IF NOT EXISTS vector'
-          T=tests/security; [ -d "$T" ] || T=tests/reviewer
-          uv run pytest \
-            "$T"/test_cross_org_ids.py \
-            "$T"/test_admin_apps.py \
-            "$T"/test_key_reset_audit.py \
-            "$T"/test_deployment_preflight.py \
-            "$T"/test_app_identity_groundwork.py \
-            "$T"/test_deployment_scope_groundwork.py \
-            "$T"/test_maintenance_mode.py \
-            -q --no-header -p no:cacheprovider -rfEs
+          PYTEST="uv run pytest" bash scripts/checks/ci_tests.sh postgres
