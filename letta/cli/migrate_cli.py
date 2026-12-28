@@ -206,8 +206,8 @@ def a_process_environment(key):
 def the_reason(text):
     """The reason of a failure: the last line before the statement.
 
-    The statement and its values are not shown: the owner's password is
-    in them.
+    The statement and its values are not shown: they can hold what
+    somebody has stored.
     """
     lines = [line for line in text.splitlines() if line.strip()]
     for number, line in enumerate(lines):
@@ -229,8 +229,7 @@ def bring_the_database_forward(key):
         env=a_process_environment(key),
         capture_output=True,
         text=True,
-        timeout=1800,
-        cwd=ROOT,
+        cwd=ROOT,  # without a time limit: a large table takes as long as it takes
     )
     if done.returncode == 0:
         return
@@ -245,7 +244,6 @@ def check_the_encryption_key(key):
         env=a_process_environment(key),
         capture_output=True,
         text=True,
-        timeout=1800,
     )
     if done.returncode == 0:
         return
