@@ -470,7 +470,7 @@ class Tool:
         while self.process in reading or self.stdout in reading or self.stderr in reading:
             left = end - time.monotonic()
             if left <= 0:
-                return TIME if self.process in reading else ENDED
+                return TIME if self.process in reading else self._read_the_rest(reading, most)
             readable, writable, _ = select.select(reading, writing, [], min(left, 0.5))
             collect(self.ended)  # also what the tool started and left behind, or it could fill the container with ended processes
             if writable and not self._write():
@@ -483,12 +483,24 @@ class Tool:
                     reading.remove(source)
                     end = min(end, time.monotonic() + REST_SECONDS)
                 elif piece := os.read(source, 1 << 16):
-                    self.got[source] += piece
-                    if len(self.got[source]) > most[source]:
-                        del self.got[source][most[source] :]
+                    if not self._keep(source, piece, most):
                         return TOO_MUCH
                 else:
                     reading.remove(source)  # this output has ended
+        return ENDED
+
+    def _keep(self, source, piece, most):
+        self.got[source] += piece
+        is_too_much = len(self.got[source]) > most[source]
+        del self.got[source][most[source] :]
+        return not is_too_much
+
+    def _read_the_rest(self, reading, most):
+        """On a busy machine, the time after the end of the tool can be over before anybody has looked at what it wrote last."""
+        outputs = [source for source in self.got if source in reading]
+        for source in select.select(outputs, [], [], 0)[0]:
+            if not self._keep(source, os.read(source, 1 << 20), most):  # a pipe never holds more, so nobody can keep this going
+                return TOO_MUCH
         return ENDED
 
     def _write(self):

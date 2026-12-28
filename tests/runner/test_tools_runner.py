@@ -6,6 +6,7 @@ tools get their own user. Without root the same tests run with one user, and tho
 
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -276,12 +277,37 @@ def test_somebody_who_only_connects_takes_no_place(make):
 
 def test_fifty_after_and_beside_each_other(make):
     runner, got = make(THETA_TOOLS_AT_ONCE=64), []
-    threads = [threading.Thread(target=lambda i=i: got.append((i, runner.ask(f"print({i})")[2]))) for i in range(50)]
+    threads = [threading.Thread(target=lambda i=i: got.append((i, runner.ask(f"print({i})")))) for i in range(50)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert sorted(got) == [(i, b"%d\n" % i) for i in range(50)] and runner.is_clean()
+    assert sorted(got) == [(i, (ENDED, 0, b"%d\n" % i, b"")) for i in range(50)] and runner.is_clean()
+
+
+def test_the_last_words_of_a_tool_on_a_busy_machine(monkeypatch):
+    """The end of the tool is seen first, and then nothing else runs for longer than the time for the rest."""
+    module = {"__file__": str(RUNNER), "__name__": "tools_runner"}
+    exec(compile(RUNNER.read_text(), "tools_runner", "exec"), module)
+    tool, pipes = object.__new__(module["Tool"]), [os.pipe() for _ in range(4)]
+    (tool.stdin, tool.process, tool.stdout, tool.stderr), writers = [read for read, _ in pipes], [write for _, write in pipes]
+    tool.ended, tool.got, tool.body = {}, {tool.stdout: bytearray(), tool.stderr: bytearray()}, memoryview(b"")
+    here, there = socket.socketpair()
+    real, seen = module["select"].select, []
+
+    def only_the_end_at_first(*args):
+        seen.append(args)
+        if len(seen) > 1:
+            return real(*args)
+        os.write(writers[2], b"last words")
+        return [tool.process], [], []
+
+    monkeypatch.setattr(module["select"], "select", only_the_end_at_first)
+    module["REST_SECONDS"] = 0
+    how = tool.watch(here, 5, 100, 100)
+    assert (how, tool.got[tool.stdout]) == (ENDED, b"last words")
+    [os.close(x) for pair in pipes for x in pair]
+    there.close()
 
 
 # --- the files that a tool leaves in the folder "staging" ----------------------------------------------------------------
