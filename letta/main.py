@@ -2,6 +2,7 @@ import typer
 
 from letta.cli.cli import server
 from letta.cli.deployment_cli import deployment_app
+from letta.cli.migrate_cli import migrate
 from letta.cli.secrets_cli import secrets_app
 
 app = typer.Typer(pretty_exceptions_enable=False)
@@ -14,6 +15,9 @@ app.add_typer(secrets_app, name="secrets")
 
 # v0.16.44: deployment convergence commands (preflight)
 app.add_typer(deployment_app, name="deployment")
+
+# the small container that brings the database to the current version
+app.command(name="migrate")(migrate)
 
 
 # Also make server the default when no command is specified
