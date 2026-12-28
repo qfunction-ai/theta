@@ -78,7 +78,7 @@ services:
     secrets: [vllm_upstream_key]
     read_only: true
     tmpfs:
-      - /tmp:size=8g
+      - /tmp:size=8g,exec   # exec: PyTorch builds programs for this graphics card here at the start, and loads them
     shm_size: 8g
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

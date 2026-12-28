@@ -51,6 +51,7 @@ _NO_DOCKER = "needs a Docker daemon (docker info failed)"
 
 # ---- the overlay ----
 
+
 def test_remote_overlay_exists_and_is_proxy_only():
     text = OVERLAY.read_text()
     assert "vllm-proxy:" in text
@@ -67,6 +68,13 @@ def test_remote_overlay_pins_nginx_by_digest_no_placeholder():
     assert m, "nginx image must be digest-pinned"
     assert "PIN_ME" not in text
     assert re.search(r"image:\s*\S+:[^@\s]+$", text) is None  # no tag-only reference
+
+
+def test_vllm_can_load_what_it_builds():
+    """Docker mounts a tmpfs with `noexec` unless it's told not to. PyTorch builds programs for the graphics card there, and without `exec` no model starts."""
+    for file in ("vllm-shared/docker-compose.yml", "vllm-reference/docker-compose.vllm.yml"):
+        text = (ROOT / "scripts" / file).read_text()
+        assert text.count("/tmp:size=8g") == text.count("/tmp:size=8g,exec") == 1, file
 
 
 def test_remote_overlay_upstream_is_the_tunnel_via_env():
@@ -128,6 +136,7 @@ def test_remote_overlay_documents_no_compose_config_with_a_key():
 
 # ---- the proxy renders the upstream host ----
 
+
 def _render(upstream_host_env, template_text):
     """Render the template the way entrypoint.sh does, with dummy keys, and return
     the upstream server line."""
@@ -148,28 +157,30 @@ def test_local_render_is_byte_identical_to_the_pre_change_template():
     at the file level). Compares against that fixed commit, not HEAD, so the test stays
     valid after this commit lands."""
     import subprocess
+
     orig = subprocess.run(
-        ["git", "-C", str(ROOT), "show",
-         "20b855c7295c295770a9207c191736044e89dbb0:scripts/vllm-reference/proxy/vllm.conf.template"],
-        capture_output=True, text=True, check=True).stdout
+        ["git", "-C", str(ROOT), "show", "20b855c7295c295770a9207c191736044e89dbb0:scripts/vllm-reference/proxy/vllm.conf.template"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
     assert "server vllm:8000;" in orig  # sanity: the pre-change file had the literal
     new_rendered = TEMPLATE.read_text().replace("__UPSTREAM_HOST__", "vllm:8000")
     orig_rendered = orig.replace("server vllm:8000;", "server vllm:8000;")
     # strip the deliberately-added map_hash block (comment lines + the directive)
-    new_stripped = re.sub(
-        r"# map_hash_bucket_size 128[^\n]*\n(?:#[^\n]*\n)*map_hash_bucket_size 128;\n\n",
-        "", new_rendered)
+    new_stripped = re.sub(r"# map_hash_bucket_size 128[^\n]*\n(?:#[^\n]*\n)*map_hash_bucket_size 128;\n\n", "", new_rendered)
     # strip the deliberately-anchored map key (the comment lines + the quoted
     # regex form) back to the plain string the pre-change template had, so
     # byte-identity covers everything else
     new_stripped = re.sub(
-        r'    # ~\^ = an anchored, CASE-SENSITIVE match\. A plain string map key already\n'
+        r"    # ~\^ = an anchored, CASE-SENSITIVE match\. A plain string map key already\n"
         r"    # matches the whole value \(it is anchored\), but nginx compares plain\n"
         r"    # strings without regard to case; the regex form requires the scheme and\n"
         r"    # the key to match exactly\.\n"
         r'    "~\^Bearer __PROXY_KEY__\$"     1;',
         '    "Bearer __PROXY_KEY__"     1;',
-        new_stripped)
+        new_stripped,
+    )
     # the embeddings sentence now carries the fact inline (the draft notes
     # it used to point at are gone), so the comment is one line longer
     # the product name changed in the allowlist line and in the embeddings
@@ -177,11 +188,13 @@ def test_local_render_is_byte_identical_to_the_pre_change_template():
     # holds the old file byte for byte
     new_stripped = new_stripped.replace(
         "# Allowlist: exactly the two endpoints Theta 0.16.40 calls for a vLLM provider",
-        "# Allowlist: exactly the two endpoints LettaLocal 0.16.40 calls for a vLLM provider")
+        "# Allowlist: exactly the two endpoints LettaLocal 0.16.40 calls for a vLLM provider",
+    )
     new_stripped = new_stripped.replace(
         "# Embeddings are NOT allowed: Theta's vLLM provider does not support them\n"
         "# (VLLMProvider.list_embedding_models_async returns [], so embeddings stay on Ollama).\n",
-        "# Embeddings are NOT allowed: LettaLocal's vLLM provider does not support them (see NOTES.md, N-2).\n")
+        "# Embeddings are NOT allowed: LettaLocal's vLLM provider does not support them (see NOTES.md, N-2).\n",
+    )
     assert new_stripped == orig_rendered
 
 
@@ -199,8 +212,8 @@ def test_entrypoint_remote_upstream_renders_into_the_config(tmp_path):
     rendered config is what this test asserts on."""
     entry = ENTRY.read_text()
     head = entry.split("nginx -t")[0]
-    head = head.replace('/etc/nginx/conf.d/vllm.conf', str(tmp_path / "vllm.conf"))
-    head = head.replace('/proxy/vllm.conf.template', str(TEMPLATE))
+    head = head.replace("/etc/nginx/conf.d/vllm.conf", str(tmp_path / "vllm.conf"))
+    head = head.replace("/proxy/vllm.conf.template", str(TEMPLATE))
     head = head.replace("/run/secrets/vllm_proxy_key", str(tmp_path / "s1"))
     head = head.replace("/run/secrets/vllm_upstream_key", str(tmp_path / "s2"))
     (tmp_path / "s1").write_text("p" * 40)
@@ -213,8 +226,7 @@ def test_entrypoint_remote_upstream_renders_into_the_config(tmp_path):
         "VLLM_PROXY_KEY": "p" * 40,
         "VLLM_UPSTREAM_KEY": "u" * 40,
     }
-    r = subprocess.run(["bash", str(tmp_path / "entry_under_test.sh")],
-                       env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run(["bash", str(tmp_path / "entry_under_test.sh")], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     rendered = (tmp_path / "vllm.conf").read_text()
     assert "server host.docker.internal:8000;" in rendered
@@ -223,8 +235,9 @@ def test_entrypoint_remote_upstream_renders_into_the_config(tmp_path):
     assert "Bearer " + "p" * 40 in rendered
     assert "Bearer " + "u" * 40 in rendered
     # LOCAL mode (no env keys): falls back to the secret files
-    r2 = subprocess.run(["bash", str(tmp_path / "entry_under_test.sh")],
-                        env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=30)
+    r2 = subprocess.run(
+        ["bash", str(tmp_path / "entry_under_test.sh")], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=30
+    )
     assert r2.returncode == 0, r2.stderr
     rendered2 = (tmp_path / "vllm.conf").read_text()
     assert "server vllm:8000;" in rendered2
@@ -235,8 +248,8 @@ def test_entrypoint_remote_upstream_renders_into_the_config(tmp_path):
 def test_entrypoint_refuses_a_bad_upstream_host(tmp_path):
     entry = ENTRY.read_text()
     head = entry.split("nginx -t")[0]
-    head = head.replace('/etc/nginx/conf.d/vllm.conf', str(tmp_path / "vllm.conf"))
-    head = head.replace('/proxy/vllm.conf.template', str(TEMPLATE))
+    head = head.replace("/etc/nginx/conf.d/vllm.conf", str(tmp_path / "vllm.conf"))
+    head = head.replace("/proxy/vllm.conf.template", str(TEMPLATE))
     head = head.replace("/run/secrets/vllm_proxy_key", str(tmp_path / "s1"))
     head = head.replace("/run/secrets/vllm_upstream_key", str(tmp_path / "s2"))
     (tmp_path / "s1").write_text("p" * 40)
@@ -246,8 +259,7 @@ def test_entrypoint_refuses_a_bad_upstream_host(tmp_path):
         "PATH": "/usr/bin:/bin",
         "VLLM_UPSTREAM_HOST": "bad host;rm -rf /",
     }
-    r = subprocess.run(["bash", str(tmp_path / "entry_bad.sh")],
-                       env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run(["bash", str(tmp_path / "entry_bad.sh")], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode != 0
     assert "VLLM_UPSTREAM_HOST must be" in r.stderr
 
@@ -257,27 +269,28 @@ def test_entrypoint_env_keys_take_precedence_and_local_uses_files(tmp_path):
     needed); without them it reads the files exactly as before."""
     entry = ENTRY.read_text()
     head = entry.split("nginx -t")[0]
-    head = head.replace('/etc/nginx/conf.d/vllm.conf', str(tmp_path / "vllm.conf"))
-    head = head.replace('/proxy/vllm.conf.template', str(TEMPLATE))
+    head = head.replace("/etc/nginx/conf.d/vllm.conf", str(tmp_path / "vllm.conf"))
+    head = head.replace("/proxy/vllm.conf.template", str(TEMPLATE))
     head = head.replace("/run/secrets/vllm_proxy_key", str(tmp_path / "s1"))
     head = head.replace("/run/secrets/vllm_upstream_key", str(tmp_path / "s2"))
     (tmp_path / "s1").write_text("f" * 40)
     (tmp_path / "s2").write_text("g" * 40)
     (tmp_path / "entry.sh").write_text(head)
     # env mode: the rendered conf carries the ENV values, not the file values
-    r = subprocess.run(["bash", str(tmp_path / "entry.sh")],
-                       env={"PATH": "/usr/bin:/bin", "VLLM_PROXY_KEY": "e" * 40,
-                            "VLLM_UPSTREAM_KEY": "h" * 40},
-                       capture_output=True, text=True, timeout=30)
+    r = subprocess.run(
+        ["bash", str(tmp_path / "entry.sh")],
+        env={"PATH": "/usr/bin:/bin", "VLLM_PROXY_KEY": "e" * 40, "VLLM_UPSTREAM_KEY": "h" * 40},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
     assert r.returncode == 0, r.stderr
     rendered = (tmp_path / "vllm.conf").read_text()
     assert "Bearer " + "e" * 40 in rendered
     assert "Bearer " + "h" * 40 in rendered
     assert "Bearer " + "f" * 40 not in rendered
     # file mode: without the env keys, the file values are used
-    r2 = subprocess.run(["bash", str(tmp_path / "entry.sh")],
-                        env={"PATH": "/usr/bin:/bin"},
-                        capture_output=True, text=True, timeout=30)
+    r2 = subprocess.run(["bash", str(tmp_path / "entry.sh")], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=30)
     assert r2.returncode == 0, r2.stderr
     rendered2 = (tmp_path / "vllm.conf").read_text()
     assert "Bearer " + "f" * 40 in rendered2
@@ -289,30 +302,34 @@ def test_entrypoint_refuses_identical_keys_in_both_modes(tmp_path):
     file mode (the existing check still applies)."""
     entry = ENTRY.read_text()
     head = entry.split("nginx -t")[0]
-    head = head.replace('/etc/nginx/conf.d/vllm.conf', str(tmp_path / "vllm.conf"))
-    head = head.replace('/proxy/vllm.conf.template', str(TEMPLATE))
+    head = head.replace("/etc/nginx/conf.d/vllm.conf", str(tmp_path / "vllm.conf"))
+    head = head.replace("/proxy/vllm.conf.template", str(TEMPLATE))
     head = head.replace("/run/secrets/vllm_proxy_key", str(tmp_path / "s1"))
     head = head.replace("/run/secrets/vllm_upstream_key", str(tmp_path / "s2"))
     # env mode: same key twice
     (tmp_path / "entry_env.sh").write_text(head)
-    r = subprocess.run(["bash", str(tmp_path / "entry_env.sh")],
-                       env={"PATH": "/usr/bin:/bin", "VLLM_PROXY_KEY": "x" * 40,
-                            "VLLM_UPSTREAM_KEY": "x" * 40},
-                       capture_output=True, text=True, timeout=30)
+    r = subprocess.run(
+        ["bash", str(tmp_path / "entry_env.sh")],
+        env={"PATH": "/usr/bin:/bin", "VLLM_PROXY_KEY": "x" * 40, "VLLM_UPSTREAM_KEY": "x" * 40},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
     assert r.returncode != 0
     assert "keys must differ" in r.stderr
     # file mode: same content in both files
     (tmp_path / "s1").write_text("x" * 40)
     (tmp_path / "s2").write_text("x" * 40)
     (tmp_path / "entry_files.sh").write_text(head)
-    r2 = subprocess.run(["bash", str(tmp_path / "entry_files.sh")],
-                        env={"PATH": "/usr/bin:/bin"},
-                        capture_output=True, text=True, timeout=30)
+    r2 = subprocess.run(
+        ["bash", str(tmp_path / "entry_files.sh")], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=30
+    )
     assert r2.returncode != 0
     assert "keys must differ" in r2.stderr
 
 
 # ---- the isolation script: remote mode ----
+
 
 def test_remote_mode_adds_the_two_barrier_checks_and_the_control():
     text = ISO.read_text()
@@ -321,7 +338,7 @@ def test_remote_mode_adds_the_two_barrier_checks_and_the_control():
     assert "remote: control (letta reaches the tunnel)" in text
     # the with-key-200 check must NOT exist (change 1: the upstream key never enters letta)
     assert "with-key -> 200" not in text
-    assert "-> 200\"" not in text.split("REMOTE mode barrier checks")[1].split("expect_err \"letta cannot reach")[0]
+    assert '-> 200"' not in text.split("REMOTE mode barrier checks")[1].split('expect_err "letta cannot reach')[0]
 
 
 def test_remote_checks_are_gated_and_local_checks_are_ungated():
@@ -359,14 +376,17 @@ def test_remote_mode_down_stack_fails_before_the_result_line(tmp_path):
     FAIL — never a green RESULT. Uses the remote COMPOSE (proxy in the overlay)."""
     if not _docker_available():
         import pytest
+
         pytest.skip(_NO_DOCKER)
     env = {
         "PATH": "/usr/local/bin:/usr/bin:/bin",
         "HOME": str(Path.home()),
-        "COMPOSE": ("docker compose --project-directory "
-                    f"{ROOT}/scripts/vllm-reference "
-                    "-f scripts/smoke/docker-compose.smoke.yml "
-                    "-f scripts/vllm-reference/docker-compose.vllm-remote.yml"),
+        "COMPOSE": (
+            "docker compose --project-directory "
+            f"{ROOT}/scripts/vllm-reference "
+            "-f scripts/smoke/docker-compose.smoke.yml "
+            "-f scripts/vllm-reference/docker-compose.vllm-remote.yml"
+        ),
         "VLLM_REMOTE": "1",
         "VLLM_UPSTREAM_HOST": "host.docker.internal:8000",
         "VLLM_SERVED_NAME": "test-served-name",
@@ -376,8 +396,7 @@ def test_remote_mode_down_stack_fails_before_the_result_line(tmp_path):
         "VLLM_PROXY_KEY": "not-a-real-key-just-a-placeholder",
         "VLLM_UPSTREAM_KEY": "not-a-real-key-just-a-placeholder",
     }
-    r = subprocess.run(["bash", str(ISO)], env=env, capture_output=True, text=True,
-                       timeout=180, cwd=str(ROOT))
+    r = subprocess.run(["bash", str(ISO)], env=env, capture_output=True, text=True, timeout=180, cwd=str(ROOT))
     assert r.returncode != 0
     out = r.stdout
     assert "SKIP: control: vLLM answers on its own loopback" in out
@@ -395,30 +414,34 @@ def test_local_mode_down_stack_matches_the_pre_change_script(tmp_path):
     SKIP/fail structure, non-zero exit."""
     if not _docker_available():
         import pytest
+
         pytest.skip(_NO_DOCKER)
     import subprocess
+
     orig = subprocess.run(
-        ["git", "-C", str(ROOT), "show",
-         "20b855c7295c295770a9207c191736044e89dbb0:scripts/vllm-reference/check_vllm_isolation.sh"],
-        capture_output=True, text=True, check=True).stdout
+        ["git", "-C", str(ROOT), "show", "20b855c7295c295770a9207c191736044e89dbb0:scripts/vllm-reference/check_vllm_isolation.sh"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
     orig_path = tmp_path / "orig_iso.sh"
     orig_path.write_text(orig)
     orig_path.chmod(0o755)
     env = {
         "PATH": "/usr/bin:/bin",
-        "COMPOSE": ("docker compose --project-directory "
-                    f"{ROOT}/scripts/vllm-reference "
-                    "-f scripts/smoke/docker-compose.smoke.yml "
-                    "-f scripts/vllm-reference/docker-compose.vllm.yml"),
+        "COMPOSE": (
+            "docker compose --project-directory "
+            f"{ROOT}/scripts/vllm-reference "
+            "-f scripts/smoke/docker-compose.smoke.yml "
+            "-f scripts/vllm-reference/docker-compose.vllm.yml"
+        ),
         "VLLM_SECRETS_DIR": str(tmp_path),
         "VLLM_SERVED_NAME": "test-served-name",
         "N3_CANARY": "dummy",
     }
     (tmp_path / "proxy_key").write_text("placeholder-not-a-key")
-    r_orig = subprocess.run(["bash", str(orig_path)], env=env, capture_output=True, text=True,
-                            timeout=120, cwd=str(ROOT))
-    r_new = subprocess.run(["bash", str(ISO)], env=env, capture_output=True, text=True,
-                           timeout=120, cwd=str(ROOT))
+    r_orig = subprocess.run(["bash", str(orig_path)], env=env, capture_output=True, text=True, timeout=120, cwd=str(ROOT))
+    r_new = subprocess.run(["bash", str(ISO)], env=env, capture_output=True, text=True, timeout=120, cwd=str(ROOT))
     assert r_orig.returncode != 0 and r_new.returncode != 0
     o = [line for line in r_orig.stdout.splitlines() if line.startswith(("PASS", "FAIL", "SKIP"))]
     n = [line for line in r_new.stdout.splitlines() if line.startswith(("PASS", "FAIL", "SKIP"))]
@@ -451,8 +474,8 @@ def test_entrypoint_refuses_keys_longer_than_96_chars(tmp_path):
     message (an oversized key would otherwise die as an opaque map_hash emerg)."""
     entry = ENTRY.read_text()
     head = entry.split("nginx -t")[0]
-    head = head.replace('/etc/nginx/conf.d/vllm.conf', str(tmp_path / "vllm.conf"))
-    head = head.replace('/proxy/vllm.conf.template', str(TEMPLATE))
+    head = head.replace("/etc/nginx/conf.d/vllm.conf", str(tmp_path / "vllm.conf"))
+    head = head.replace("/proxy/vllm.conf.template", str(TEMPLATE))
     head = head.replace("/run/secrets/vllm_proxy_key", str(tmp_path / "s1"))
     head = head.replace("/run/secrets/vllm_upstream_key", str(tmp_path / "s2"))
     for length, expected_ok in ((96, True), (97, False)):
@@ -461,9 +484,9 @@ def test_entrypoint_refuses_keys_longer_than_96_chars(tmp_path):
         marker = tmp_path / f"marker_{length}"
         head2 = head + f'\ntouch "{marker}"\n'
         (tmp_path / f"entry_{length}.sh").write_text(head2)
-        r = subprocess.run(["bash", str(tmp_path / f"entry_{length}.sh")],
-                           env={"PATH": "/usr/bin:/bin"},
-                           capture_output=True, text=True, timeout=30)
+        r = subprocess.run(
+            ["bash", str(tmp_path / f"entry_{length}.sh")], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=30
+        )
         if expected_ok:
             assert r.returncode == 0, r.stderr
             assert marker.exists(), "96-char keys must be accepted"
@@ -483,6 +506,7 @@ def test_entrypoint_refuses_keys_longer_than_96_chars(tmp_path):
 
 
 # ---- the LOCAL overlay's proxy: the same two fixes, applied there ----
+
 
 def test_local_overlay_proxy_conf_d_tmpfs_carries_uid_101():
     """The local overlay's /etc/nginx/conf.d tmpfs must carry uid=101: the entrypoint

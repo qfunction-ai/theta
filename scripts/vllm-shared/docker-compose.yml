@@ -72,7 +72,7 @@ services:
       - ${VLLM_WEIGHTS_DIR:?set VLLM_WEIGHTS_DIR}:/models:ro
       - ${PROXY_CONFIG_DIR}/upstream:/run/upstream:ro   # vLLM's own key only, never a product's
     read_only: true
-    tmpfs: ["/tmp:size=8g"]
+    tmpfs: ["/tmp:size=8g,exec"]        # exec: PyTorch builds programs for this graphics card here at the start, and loads them
     shm_size: 8g
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
