@@ -58,7 +58,7 @@ To restore, create empty volumes, untar into them preserving ownership (`tar xzp
 
 ## External Postgres
 
-Use your database's normal backup (`pg_dump -Fc`, or your managed service's snapshots), plus the `/data/letta` volume (without `keys/`, and with the file `RESTORED`: the `data.tgz` command above), plus `keys.tgz` if you run the image, or your copy of `LETTA_ENCRYPTION_KEY`. On restore into a database that already holds rows (an upgrade in place, a failed migration), reset the schema first — drop and recreate the public schema — before `pg_restore`, so the dump's objects land cleanly; then start Theta against the restored database with the same key; migrations run at startup.
+Use your database's normal backup (`pg_dump -Fc`, or your managed service's snapshots), plus the `/data/letta` volume (without `keys/`, and with the file `RESTORED`: the `data.tgz` command above), plus `keys.tgz` if you run the image, or your copy of `LETTA_ENCRYPTION_KEY`. Always restore into a **new, empty** database, never into one that already holds tables: the audit log has a schema of its own, which stays when you drop the others, and events that are loaded into an existing log get the wrong time. Then start Theta against the restored database with the same key; migrations run at startup.
 
 ## After a restore: app credentials wait for a person
 

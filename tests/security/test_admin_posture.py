@@ -324,3 +324,17 @@ def test_health_has_no_deployment_id():
     fields = set(Health.model_fields.keys())
     assert fields == {"version", "status", "secure_mode", "encryption", "sandbox_enforced"}, fields
     assert "deployment_id" not in fields
+
+
+def test_on_sqlite_the_audit_log_is_never_called_protected(registry):
+    payload = _run(build_posture())
+    assert payload["audit_log_protected"] is False and payload["audit_events_waiting"] == 0
+
+
+def test_nobody_says_protected_who_could_not_look(registry, monkeypatch):
+    """The settings name a Postgres, and the question about the log fails. "Protected" would be a guess."""
+    from letta.settings import settings
+
+    monkeypatch.setattr(settings, "pg_uri", "postgresql://nobody:x@127.0.0.1:9/nothing")
+    payload = _run(build_posture())
+    assert payload["audit_log_protected"] is not True and payload["audit_events_waiting"] != 0

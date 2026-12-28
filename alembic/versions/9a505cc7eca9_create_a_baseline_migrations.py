@@ -29,6 +29,10 @@ def upgrade() -> None:
 
     import pgvector
 
+    # the type of the embeddings has to be there before the tables that
+    # use it: a fresh database has no extension yet
+    op.execute("CREATE EXTENSION IF NOT EXISTS vector")
+
     op.create_table(
         "agent_source_mapping",
         sa.Column("id", sa.String(), nullable=False),

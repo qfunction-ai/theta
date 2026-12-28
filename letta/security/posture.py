@@ -16,6 +16,9 @@ import base64
 import os
 
 from letta import __version__
+from letta.log import get_logger
+
+logger = get_logger(__name__)
 
 
 def derive_sandbox_enforced(sandbox_executor: str | None, allow_unsandboxed: bool, reduced_isolation: bool) -> bool:
@@ -65,6 +68,32 @@ async def _restore() -> dict:
     wait = await restore_wait.current_wait()
     waiting = {"since": wait["since"], "reason": wait["reason"], "credentials": len(await restore_wait.credentials())} if wait else None
     return {"waiting": waiting, "long_stop": await restore_wait.long_stop_since()}
+
+
+async def _audit_log() -> dict:
+    """Is the log safe from this server, and does somebody number the events? Whoever can't look doesn't say yes."""
+    from letta.settings import DatabaseChoice, settings
+
+    if settings.database_engine is not DatabaseChoice.POSTGRES:
+        return {"audit_log_protected": False, "audit_events_waiting": 0}
+    from sqlalchemy import text
+
+    from letta.server.db import db_registry
+
+    may_change = """
+        SELECT pg_has_role(current_user, relowner, 'MEMBER') OR has_table_privilege(oid, 'UPDATE, DELETE, TRUNCATE, TRIGGER')
+        FROM pg_class WHERE oid = 'audit.security_events'::regclass
+    """
+    waiting = "SELECT count(*) FROM audit.security_events WHERE number IS NULL AND created_at < now() - interval '5 minutes'"
+    try:
+        async with db_registry.async_session() as session:
+            return {
+                "audit_log_protected": (await session.execute(text(may_change))).scalar_one() is False,
+                "audit_events_waiting": (await session.execute(text(waiting))).scalar_one(),
+            }
+    except Exception:
+        logger.warning("The state of the audit log couldn't be read", exc_info=True)
+        return {"audit_log_protected": False, "audit_events_waiting": None}
 
 
 async def _tools_runner() -> bool | None:
@@ -126,6 +155,7 @@ async def build_posture() -> dict:
         "landlock_abi": sandbox["landlock_abi"],
         "landlock_net_rules_enforced": sandbox["landlock_net_rules_enforced"],
         "audit_write_failures": get_audit_write_failures(),
+        **await _audit_log(),
         "restore": await _restore(),
         "sandbox_reduced_isolation": reduced,
         "tools_runner": await _tools_runner(),

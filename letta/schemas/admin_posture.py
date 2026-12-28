@@ -18,6 +18,8 @@ class AdminPosture(BaseModel):
     landlock_abi: int | None = None
     landlock_net_rules_enforced: bool | None = None
     audit_write_failures: int | None = None
+    audit_log_protected: bool = False  # this server can't change or delete an event
+    audit_events_waiting: int | None = None  # for a number, for more than five minutes: then `theta-audit` doesn't run. None: nobody could look
     # {"waiting": {"since", "reason", "credentials"} or None, "long_stop": when the last long stop ended, for a week}
     restore: dict | None = None
     sandbox_reduced_isolation: bool | None = None

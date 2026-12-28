@@ -455,6 +455,10 @@ async def _run_retention(server) -> None:
     except Exception:
         logger.error("The provider trace retention job failed", exc_info=True)
 
+    from letta.settings import DatabaseChoice, settings
+
+    if settings.database_engine is DatabaseChoice.POSTGRES:
+        return  # there, only the account of the audit log may delete events (letta/database/audit.sql)
     # after the traces, and also if they failed
     try:
         from letta.jobs.security_event_retention import delete_old_security_events, record_the_deletion
