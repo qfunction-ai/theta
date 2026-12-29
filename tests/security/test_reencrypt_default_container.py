@@ -17,27 +17,27 @@ def _resolver_globals():
 @pytest.fixture
 def default_container(tmp_path, monkeypatch):
     """The default-container shape: no LETTA_DIR, an empty HOME, and the
-    image's data directory holding the managed key."""
+    folder of the secrets holding the managed key."""
     import letta.constants as constants
     from letta.settings import settings as _settings
 
     home = tmp_path / "home"
     home.mkdir()
-    data = tmp_path / "data"
-    (data / "keys").mkdir(parents=True)
-    (data / "keys" / "encryption_key").write_text(KEY)
+    secrets = tmp_path / "secrets"
+    secrets.mkdir(parents=True)
+    (secrets / "encryption_key").write_text(KEY)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("LETTA_DIR", raising=False)
     monkeypatch.delenv("LETTA_ENCRYPTION_KEY", raising=False)
     monkeypatch.delenv("LETTA_ENCRYPTION_KEY_FILE", raising=False)
     monkeypatch.setattr(constants, "LETTA_DIR", os.path.join(str(home), ".letta"))
     monkeypatch.setattr(_settings, "encryption_key", None)
-    monkeypatch.setitem(_resolver_globals(), "_IMAGE_DATA_DIR", str(data))
-    return {"home": home, "data": data}
+    monkeypatch.setitem(_resolver_globals(), "_SECRETS_FOLDER", str(secrets))
+    return {"home": home, "secrets": secrets}
 
 
 def test_the_reencrypt_dry_run_succeeds_in_a_default_container(default_container, monkeypatch):
-    """The documented maintenance recovery runs with the literal
+    """The documented recovery runs with the literal
     `docker exec … letta secrets reencrypt` — no `-e`, no LETTA_DIR in the
     exec environment — and must find the managed key."""
     import contextlib

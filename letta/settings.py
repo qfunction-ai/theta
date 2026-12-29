@@ -388,46 +388,20 @@ def _read_secret_file(path: str, treat_unreadable_as_absent: bool = False) -> Op
 
 
 def _read_managed_pg_password() -> Optional[str]:
-    """The internal-Postgres password file, in the same order the setup
-    reads them: the PGDATA copy first (it wins when both exist), then the
-    LETTA_DIR copy. Returns None when neither exists or neither is
-    readable (callers keep their existing fallback)."""
-    pgdata_dir = os.environ.get("PGDATA") or "/var/lib/postgresql/data"
-    pgdata_copy = _read_secret_file(os.path.join(pgdata_dir, ".letta_pg_password"), treat_unreadable_as_absent=True)
-    if pgdata_copy is not None:
-        return pgdata_copy
-    for candidate in _managed_letta_dirs():
-        copy_ = _read_secret_file(os.path.join(candidate, "pg_password"), treat_unreadable_as_absent=True)
-        if copy_ is not None:
-            return copy_
-    return None
+    """The password of the database, as the setup wrote it: the file of
+    the secrets. Returns None when it does not exist or cannot be read
+    (callers keep their existing fallback)."""
+    return _read_secret_file(os.path.join(_SECRETS_FOLDER, "database_server"), treat_unreadable_as_absent=True)
 
 
-# The managed key lives under <letta_dir>/keys/encryption_key so that a
-# docker exec'd CLI — which inherits no environment — still resolves the
-# same key the server uses.
-_MANAGED_KEY_SUBPATH = os.path.join("keys", "encryption_key")
-# The image's data directory: the server gets LETTA_DIR=/data/theta into
-# its own process, but a `docker exec`'d CLI inherits the container
-# environment — where LETTA_DIR may be unset — and would otherwise resolve
-# the managed files at ~/.letta and miss them. When LETTA_DIR is unset the
-# managed-location lookup checks this directory too (the same choice
-# the setup makes); an explicitly set LETTA_DIR is never widened.
-_IMAGE_DATA_DIR = "/data/letta"
+# The folder of the secrets: the setup fills it with one original of
+# each secret and the copies that each service needs, and every service
+# that needs one mounts it. A docker exec'd CLI — which inherits no
+# environment — resolves the key there.
+_SECRETS_FOLDER = os.environ.get("THETA_SECRETS_FOLDER") or "/secrets"
 _KEY_CHARSET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 _KEY_MIN_LENGTH = 32
 
-
-def _managed_letta_dirs() -> list:
-    """The directories the managed-file lookup consults: the resolved
-    LETTA_DIR always; the image's /data/letta as well — only when LETTA_DIR
-    is unset — so a docker exec'd CLI (no environment) finds the files the
-    server wrote there."""
-    dirs = [str(_constants_letta_dir())]
-    explicit = os.environ.get("LETTA_DIR")
-    if not explicit and _IMAGE_DATA_DIR != dirs[0]:
-        dirs.append(_IMAGE_DATA_DIR)
-    return dirs
 
 # Each distinct source is logged once; the key value and length never are.
 _LOGGED_KEY_SOURCES: set = set()
@@ -837,9 +811,9 @@ class Settings(BaseSettings):
 
         1. the LETTA_ENCRYPTION_KEY environment variable (this field);
         2. the file named by LETTA_ENCRYPTION_KEY_FILE (this field);
-        3. <letta_dir>/keys/encryption_key, the managed location
-           the setup writes, when that file exists — this lets a docker
-           exec'd CLI find the key without environment variables.
+        3. the file of the secrets, which the setup writes, when it
+           exists — this lets a docker exec'd CLI find the key without
+           environment variables.
 
         File contents are read as text with one trailing newline stripped
         and must be at least 32 characters from [A-Za-z0-9_-]. An empty,
@@ -879,15 +853,12 @@ class Settings(BaseSettings):
 
     def encryption_file_path(self) -> Optional[str]:
         """The key file to consult: the explicit setting when set, otherwise
-        the managed location when that file exists — under the resolved
-        LETTA_DIR, and (with LETTA_DIR unset) under the image's data
-        directory as well. None when neither exists."""
+        the file of the secrets when it exists. None when neither exists."""
         if self.encryption_key_file:
             return self.encryption_key_file
-        for candidate in _managed_letta_dirs():
-            managed = os.path.join(candidate, _MANAGED_KEY_SUBPATH)
-            if os.path.exists(managed):
-                return managed
+        managed = os.path.join(_SECRETS_FOLDER, "encryption_key")
+        if os.path.exists(managed):
+            return managed
         return None
 
     @property
@@ -897,15 +868,14 @@ class Settings(BaseSettings):
         elif self.pg_db and self.pg_user and self.pg_password and self.pg_host and self.pg_port:
             return f"postgresql+pg8000://{self.pg_user}:{quote(self.pg_password, safe='')}@{self.pg_host}:{self.pg_port}/{self.pg_db}"
         else:
-            # v0.16.44: in the single-container internal-Postgres layout the
-            # password lives in a 0600 file (the setup writes it); a
-            # docker exec'd CLI has no env vars, so read the same files in
-            # the same order the setup does. The password is URL-escaped
-            # and is never logged or included in exception text.
+            # The database is a container of its own, and the password is in
+            # the file of the secrets: a docker exec'd CLI has no env vars,
+            # so read the file. The password is URL-escaped and is never
+            # logged or included in exception text.
             managed_password = _read_managed_pg_password()
             if managed_password is not None:
-                return f"postgresql+pg8000://letta:{quote(managed_password, safe='')}@localhost:5432/letta"
-            return "postgresql+pg8000://letta:letta@localhost:5432/letta"
+                return f"postgresql+pg8000://theta_owner:{quote(managed_password, safe='')}@theta-db:5432/theta"
+            return "postgresql+pg8000://theta_owner:theta_owner@theta-db:5432/theta"
 
     # add this property to avoid being returned the default
     # reference: https://github.com/letta-ai/letta/issues/1362

@@ -1,9 +1,8 @@
 # The image for the containers: Theta and nothing else.
 #
-# The old image holds a whole system: Postgres, Redis, a collector, Node,
-# nginx and a start script that begins as root. This one holds Theta and
-# nothing else. All of our containers use it, each with a user of its own,
-# and none of them can change a file in it.
+# All of our containers use it, each with a user of its own, and none of
+# them can change a file in it. The database and Redis have images of
+# their own, and so does the collector of somebody who wants telemetry.
 #
 # Two stages: a builder that makes the environment, and the image that
 # holds it. From the builder comes only what is needed at runtime: the

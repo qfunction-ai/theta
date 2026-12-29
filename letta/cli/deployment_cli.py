@@ -368,22 +368,6 @@ def _show_the_list(name: str, listed) -> None:
         typer.echo(f"No credential is left. To end the wait: `{COMMAND} --keep-all`")
 
 
-@deployment_app.command(name="maintenance")
-def maintenance(
-    reason: str = typer.Option(..., "--reason", help="Why maintenance mode is active: key_mismatch or ambiguous_secrets."),
-    host: str = typer.Option("0.0.0.0", "--host"),
-    port: int = typer.Option(8283, "--port"),
-) -> None:
-    """Serve the maintenance 503 state in the foreground (the server runs
-    this when the preflight stops with 2 or 3, so the container stays up
-    and `docker exec … letta …` works while Postgres holds the data)."""
-    from letta.server.maintenance import REASON_AMBIGUOUS_SECRETS, REASON_KEY_MISMATCH, run_maintenance_server
-
-    if reason not in (REASON_KEY_MISMATCH, REASON_AMBIGUOUS_SECRETS):
-        raise typer.BadParameter("--reason must be key_mismatch or ambiguous_secrets")
-    run_maintenance_server(host, port, reason)
-
-
 async def _legacy_plaintext_left(session) -> int:
     """How many legacy plaintext values remain in the secret tables' legacy
     columns — the next preflight re-encrypts those with the new key and

@@ -80,5 +80,7 @@ services:
 
 networks:
   # the network of the server and the proxy: the server reaches the proxy
-  # over it, and nothing else is on it
-  theta-vllm: {driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: isolated}}
+  # over it. It is not an internal network: the proxy has to reach the
+  # tunnel on the host, and Docker refuses the isolated gateway mode for
+  # a network that is not internal.
+  theta-vllm: {}

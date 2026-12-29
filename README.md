@@ -170,13 +170,13 @@ To start again later: `docker start letta-postgres`, load `.env` (step 2), set `
 
 ## Run the published image
 
-The image holds the server, a database and a container for the tools. It needs three volumes: one for the database, one for the keys and the passwords, and one for the agents' files. **Without them you lose all of it when the containers are replaced.**
-
-**Upgrading?** Keep your volumes, and use the names of your own in place of the ones below. New names start empty.
+The image holds Theta. The database and Redis have images of their own. Four volumes hold the state: one for the database, one for the keys and the passwords, one for the state of the server and one for the agents' files. **Without them you lose all of it when the containers are replaced.**
 
 ```bash
 docker compose -f deploy/compose.yaml -f deploy/compose.override.yaml up -d --wait
 ```
+
+In the folder `deploy` Docker takes the second file by itself, so `docker compose up -d --wait` does the same there.
 
 The first container makes the passwords and the encryption key, and keeps them in the volume `theta-keys`. The server refuses to start without them, and says so.
 

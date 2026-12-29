@@ -384,7 +384,7 @@ def reencrypt(
     unless --treat-ambiguous-as-plaintext + --yes.
 
     This is step 1 and 2 of the recovery order when the deployment preflight
-    refuses (maintenance mode, reason key_mismatch or ambiguous_secrets):
+    refuses (reason key_mismatch or ambiguous_secrets):
     (1) run reencrypt with the current key — rows that decrypt are marked;
     (2) only rows that still fail are treated as plaintext, with
     --treat-ambiguous-as-plaintext --yes; (3) restart, so the deployment
@@ -393,13 +393,13 @@ def reencrypt(
     """
     # requires a key — the same resolver the server and the deployment
     # preflight use: the environment, then LETTA_ENCRYPTION_KEY_FILE, then
-    # the managed keys/encryption_key file the setup writes
+    # the file of the secrets, which the setup writes
     from letta.settings import settings
 
     if not settings.resolved_encryption_key()[0]:
         raise typer.BadParameter(
             "No encryption key configured (LETTA_ENCRYPTION_KEY, LETTA_ENCRYPTION_KEY_FILE, or the managed "
-            "keys/encryption_key file). The command requires one — re-encrypting requires knowing the "
+            "file of the secrets). The command requires one — re-encrypting requires knowing the "
             "destination key."
         )
 

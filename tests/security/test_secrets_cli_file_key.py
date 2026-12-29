@@ -1,28 +1,32 @@
 """The secrets CLI keys off the same resolver as the server.
 
 The reencrypt command used to test only the LETTA_ENCRYPTION_KEY environment
-field, so the documented maintenance recovery (`docker exec … letta secrets
+field, so the documented recovery (`docker exec … letta secrets
 reencrypt`) failed in the keyless-generated-key deployment where the setup
-writes the key to `keys/encryption_key` and nothing is in the environment —
-while the server and the deployment preflight, which use
+writes the key into the folder of the secrets and nothing is in the
+environment — while the server and the deployment preflight, which use
 `settings.resolved_encryption_key()`, accepted the very same key. Both CLI
 gates now resolve like the server does: environment, then
-LETTA_ENCRYPTION_KEY_FILE, then the managed key file.
+LETTA_ENCRYPTION_KEY_FILE, then the file of the secrets.
 """
 
 import pytest
+
+from letta.settings import settings
 
 KEY = "b8-file-key-not-a-secret-0123456789abcdef"
 
 
 @pytest.fixture
 def managed_key_dir(tmp_path, monkeypatch):
-    """A temp LETTA_DIR with the managed key file; the env key unset."""
+    """A temp folder of secrets with the key file in it; the env key
+    unset."""
     import letta.constants as constants
 
-    (tmp_path / "keys").mkdir()
-    (tmp_path / "keys" / "encryption_key").write_text(KEY)
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "encryption_key").write_text(KEY)
     monkeypatch.setattr(constants, "LETTA_DIR", str(tmp_path))
+    monkeypatch.setitem(settings.resolved_encryption_key.__globals__, "_SECRETS_FOLDER", str(tmp_path / "secrets"))
     monkeypatch.delenv("LETTA_ENCRYPTION_KEY", raising=False)
     monkeypatch.delenv("LETTA_ENCRYPTION_KEY_FILE", raising=False)
     return tmp_path
@@ -110,7 +114,7 @@ def test_the_reencrypt_guard_still_refuses_without_any_key(managed_key_dir, monk
     from letta.settings import settings
 
     monkeypatch.setattr(settings, "encryption_key", None)
-    (managed_key_dir / "keys" / "encryption_key").unlink()
+    (managed_key_dir / "secrets" / "encryption_key").unlink()
     _fake_db(monkeypatch, secrets_cli)
 
     runner = CliRunner()

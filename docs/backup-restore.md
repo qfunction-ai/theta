@@ -1,14 +1,15 @@
 # Backing up and restoring Theta
 
-Theta keeps state in three places. A backup needs all three.
+Theta keeps state in four volumes. A backup needs all four.
 
 | What | Where | Notes |
 |---|---|---|
 | The database | Its own container, with the volume `theta-database`. An external Postgres: wherever `LETTA_PG_URI` points. | Agents, memory, messages, tools, providers, policies, and secrets (stored encrypted — since v0.16.44 an encryption key is required). |
 | The keys and the passwords | The volume `theta-keys`, in the container of the setup: `/secrets`. | The encryption key and the passwords of the server and of the database. **Back up this volume as a separate artefact** — see below. Without the key, the secrets in a restored database can't be decrypted. |
+| The state of the server | The volume `theta-state`: `/data/theta` in the server's container. | The file `RESTORED`, the counter `restore-check.json`, and the server's own folder. **After a restore this volume is empty, and the app credentials that were revoked would work again at once** — see below. |
 | The agents' files | The volume `theta-agent-files`: `/data/agent-files` in the server's container. | Agent files and the tool execution directory. |
 
-Put all three volumes on the disk. A container whose volume isn't on the disk loses its data when it's replaced.
+Docker keeps a named volume until somebody removes it, for example with `docker compose down -v`. **That removes the data with it.**
 
 ## The encryption key
 
@@ -32,20 +33,25 @@ docker compose -f deploy/compose.yaml -f deploy/compose.override.yaml stop
 docker run --rm --entrypoint sh -v <keys-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/keys.tgz -C /v ."
 # the database, with the stack still stopped
 docker run --rm --entrypoint sh -v <database-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/database.tgz -C /v ."
+# the state of the server, with the file RESTORED in the archive: a server
+# that finds it knows that it was put back. It goes into the archive only,
+# never into the live volume.
+docker run --rm --entrypoint sh -v <state-volume>:/v:ro -v "$PWD":/b <image> -c   "mkdir -p /tmp/m && date -u +%FT:%T.%NZ > /tmp/m/RESTORED && tar czf /b/state.tgz -C /v . -C /tmp/m ./RESTORED"
 # the agents' files
 docker run --rm --entrypoint sh -v <agent-files-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/agent-files.tgz -C /v ."
 docker compose -f deploy/compose.yaml -f deploy/compose.override.yaml start
 ```
 
-You now hold three archives: `keys.tgz`, `database.tgz` and `agent-files.tgz`. Also record the image you were running (`docker image inspect --format '{{.Id}}' <image>`).
+You now hold four archives: `keys.tgz`, `database.tgz`, `state.tgz` and `agent-files.tgz`. Also record the image you were running (`docker image inspect --format '{{.Id}}' <image>`).
 
 ## The order in which they come back
 
-1. **The keys.** Create the empty volume, untar `keys.tgz` into it preserving ownership (`tar xzpf`), and keep the modes: 0700 for the folder, 0400 for the file, owned by root. **Do not set `LETTA_ENCRYPTION_KEY`** when the key file is restored — the file is reused as-is. If you do set one, it must hold the **same** key as the file: a different key is a key-resolution refusal, not maintenance mode — the migration stops with its error code and the server stops with an error naming both key sources.
+1. **The keys.** Create the empty volume, untar `keys.tgz` into it preserving ownership (`tar xzpf`), and keep the modes: 0700 for the folder, 0400 for the file, owned by root. **Do not set `LETTA_ENCRYPTION_KEY`** when the key file is restored — the file is reused as-is. If you do set one, it must hold the **same** key as the file: a different key is a key-resolution refusal — the migration stops with its error code and the server stops with an error naming both key sources.
 2. **The database.** Create the empty volume, untar `database.tgz` into it, and start the stack: the migration runs at the start, and it writes the check row for the key.
-3. **The agents' files.** Create the empty volume and untar `agent-files.tgz` into it. The server may run without them, but the agents' files are gone until they are back.
+3. **The state of the server.** Create the empty volume and untar `state.tgz` into it. The file `RESTORED` comes back with it, and the server sees it at its start: **every app credential waits for a person**, also those that were revoked after the backup was made. See "After a restore" below.
+4. **The agents' files.** Create the empty volume and untar `agent-files.tgz` into it. The server may run without them, but the agents' files are gone until they are back.
 
-Start the **same image version**. Upgrade afterwards in the usual way: the migrations run at the start. **App credentials don't work yet: see "After a restore" below.**
+Start the **same image version**. Upgrade afterwards in the usual way: the migrations run at the start.
 
 ## External Postgres
 
@@ -88,18 +94,18 @@ own records before you confirm. Also look at the organization: if you took one a
 
 ### How the server knows
 
-1. **The file `RESTORED`** in the data volume. The backup commands above put it into the archive. The server looks for it at its
-   start, before the first request, and deletes it.
-2. **A counter.** It goes up every minute, in the database and in the file `restore-check.json` in the data volume. If the database
+1. **The file `RESTORED`** in the volume of the state. The backup commands above put it into the archive. The server looks for it at
+   its start, before the first request, and deletes it.
+2. **A counter.** It goes up every minute, in the database and in the file `restore-check.json` in the volume of the state. If the database
    is more than five minutes behind the file or the running server, somebody put it back. Every wait moves the counter far ahead, so
    the same database put back a second time is noticed, too.
 3. **You say so**, on a running server: `docker exec <container> theta deployment mark-restored`
 
-**Make the file yourself, before the first start,** if you restore a backup from before 0.16.46, a snapshot of a machine or of both
+**Make the file yourself, before the first start,** if you restore a backup from before 0.16.46, a snapshot of a machine, or a
 volumes, or a copied volume:
 
 ```bash
-docker run --rm --entrypoint sh -v <agent-files-volume>:/v <image> -c "date -u +%FT%T.%NZ > /v/RESTORED"
+docker run --rm --entrypoint sh -v <state-volume>:/v <image> -c "date -u +%FT%T.%NZ > /v/RESTORED"
 ```
 
 If you move a server on purpose and nothing was revoked meanwhile, you can delete the file from the volume before the start.
@@ -118,17 +124,9 @@ If the key is lost, only the stored secrets are lost: agents, memory, messages, 
 docker exec <container> theta deployment key-reset --discard-secrets --yes
 ```
 
-which discards every stored secret (a dry run without `--yes` prints counts per table/column) and writes a fresh key check. Restart the container after it, because it stays in maintenance mode until then, and re-enter the secrets through the API. Anything still running re-encrypts new writes with the current key.
+which discards every stored secret (a dry run without `--yes` prints counts per table/column) and writes a fresh key check. Restart the container after it, and re-enter the secrets through the API. Anything still running re-encrypts new writes with the current key.
 
 In images before 0.16.45 the command is `letta deployment key-reset`.
-
-## Maintenance mode
-
-When the startup preflight cannot converge the stored secrets to the configured key, the container stays up but does not serve agents: `GET /v1/health` answers HTTP 503 with `{"status": "maintenance", "reason": ...}` — `key_mismatch` (the configured key is not the key the database was encrypted with) or `ambiguous_secrets` (values shaped like ciphertext that do not decrypt with the current key: an earlier key's ciphertext, or high-entropy plaintext — they need a decision). This is deliberate: the data is intact, and the container accepts `docker exec … letta …` for recovery. The recovery order:
-
-1. `docker exec <container> letta secrets reencrypt --apply --yes` with the current key — rows that decrypt are marked;
-2. only rows that still fail are treated as plaintext: `docker exec <container> letta secrets reencrypt --apply --treat-ambiguous-as-plaintext --yes` (this declares no other key has EVER been used on the database);
-3. restart the container, so the preflight writes the key check and the server starts.
 
 ## Rolling back to v0.16.43
 
@@ -140,7 +138,7 @@ A plain image swap to v0.16.43 is **not supported**: this release adds database 
 
 If the server ran without an encryption key, secrets (agent API keys, provider keys, MCP tokens) were stored as plaintext. Since v0.16.44 setting a key is enough to encrypt them; how depends on the install:
 
-- **The image, also in the compose stack**: just restart. The startup script runs the deployment preflight, which **re-encrypts the plaintext rows with the current key automatically**, then records a key check.
+- **The compose stack**: just restart. The migration runs the deployment preflight, which **re-encrypts the plaintext rows with the current key automatically**, then records a key check.
 - **Other installs** (pip, `python -c`): there is no startup preflight — after setting the key, run it once yourself:
   ```bash
   theta deployment preflight

@@ -179,8 +179,8 @@ Reach out by filing an issue on this GitHub repository (qfunction-ai/theta). For
 Thanks for making Theta even more fantastic!
 
 ## WIP - 🐋 Docker Development
-If you prefer to keep your resources isolated by developing purely in containers, you can start Theta in development with:
+If you prefer to keep your resources isolated by developing purely in containers, you can start Theta with:
 ```shell
 docker compose -f deploy/compose.yaml -f deploy/compose.override.yaml up
 ```
-This will volume mount your local codebase and reload the server on file changes.
+This runs the published image, not the code of your checkout: the image holds Theta. For the code of your checkout, run the server from the source, as in [Getting Started](#1--getting-started).

@@ -104,9 +104,10 @@ networks:
   inference:
     internal: true    # no external connectivity: vLLM cannot phone home even if misconfigured
   # the network of the server and the proxy: the server reaches the proxy
-  # over it, and nothing else is on it
-  theta-vllm:
-    driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: isolated}
+  # over it. It is not an internal network: the proxy has to reach the
+  # tunnel on the host, and Docker refuses the isolated gateway mode for
+  # a network that is not internal.
+  theta-vllm: {}
 
 secrets:
   vllm_proxy_key:       # what Theta presents to the proxy (stored in Theta as a BYOK provider key)
