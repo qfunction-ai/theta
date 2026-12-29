@@ -129,8 +129,8 @@ class LandlockSandboxConfig(BaseModel):
     """
     # Filesystem access
     allowed_read_paths: List[str] = Field(
-        default_factory=lambda: ["/usr", "/lib", "/lib64", "/etc", "/app", "/extra-packages"],
-        description="Paths allowed for read access (recursively). Includes /app for the Python venv and /extra-packages for pip-sidecar packages. v0.16.38: /data/config removed — config belongs in the sandbox env-var channel, not a granted read path.",
+        default_factory=lambda: ["/usr", "/lib", "/lib64", "/etc", "/app", "/extra-packages", "/dev/urandom"],
+        description="Paths allowed for read access (recursively). /dev/urandom: some builds of Python cannot start without it. Includes /app for the Python venv and /extra-packages for pip-sidecar packages. v0.16.38: /data/config removed — config belongs in the sandbox env-var channel, not a granted read path.",
     )
     allowed_write_paths: List[str] = Field(
         default_factory=lambda: [],  # Set dynamically from tool_exec_dir
