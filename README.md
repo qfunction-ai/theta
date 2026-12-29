@@ -170,67 +170,27 @@ To start again later: `docker start letta-postgres`, load `.env` (step 2), set `
 
 ## Run the published image
 
-The image holds the server and a Postgres 17. It needs two volumes: one for the database, and one for the encryption key, the passwords and the agents' files. **Without them you lose all of it when the container is replaced.**
+The image holds the server, a database and a container for the tools. It needs three volumes: one for the database, one for the keys and the passwords, and one for the agents' files. **Without them you lose all of it when the containers are replaced.**
 
-**Upgrading?** Keep your `letta.env`, stop and remove the old
-container, and use the names of your own volumes in place of
-`letta-db` and `letta-data`. New names start empty.
+**Upgrading?** Keep your volumes, and use the names of your own in place of the ones below. New names start empty.
 
 ```bash
-# outside the repository; never commit letta.env
-[ -s letta.env ] || (umask 077; echo "LETTA_SERVER_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" > letta.env)
-
-docker run -d --name theta -p 127.0.0.1:8283:8283 \
-  -v letta-db:/var/lib/postgresql/data -v letta-data:/data/letta \
-  --env-file letta.env \
-  -e OLLAMA_BASE_URL=http://host.docker.internal:11434 \
-  ghcr.io/qfunction-ai/theta:0.16.45
+docker compose -f deploy/compose.yaml -f deploy/compose.override.yaml up -d --wait
 ```
 
-On the first start the image makes a database password and an encryption key, and keeps both in the second volume. Volumes from before 0.16.41 were mounted at `/root/.letta`: the server still starts with such a volume, tells you how to move it, and refuses to run tools until you do.
+The first container makes the passwords and the encryption key, and keeps them in the volume `theta-keys`. The server refuses to start without them, and says so.
 
-On Linux add `--add-host host.docker.internal:host-gateway`, or give the address of your model server. Ollama must then listen on more than `127.0.0.1`: set `OLLAMA_HOST=0.0.0.0` for it, and close port 11434 to other machines.
-
-**Next:** create an app credential, see [Who may do what](#who-may-do-what). If you are the only user, add `-e LETTA_ADMIN_DATA_PLANE=allow` instead, and go on with [step 5](#5-create-an-agent) on port 8283.
-
-Moving from an image with Postgres 15? See [docs/backup-restore.md](docs/backup-restore.md#moving-from-postgres-15-to-17).
-
-### With Docker Compose
-
-`compose.yaml` runs the server with a separate database (Postgres 15) and nginx. The database is kept in `.persist/pgdata`, and the agents' files in the volume `letta_data`.
-
-#### Keys and passwords
-
-The stack refuses to start without a database password and an encryption key. Make them once, in `.env`:
+To see the password of the server:
 
 ```bash
-touch .env && chmod 600 .env   # only you can read it
-grep -q '^LETTA_PG_PASSWORD=' .env || echo "LETTA_PG_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" >> .env
-grep -q '^LETTA_ENCRYPTION_KEY=' .env || echo "LETTA_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
-grep -q '^LETTA_SERVER_PASSWORD=' .env || echo "LETTA_SERVER_PASSWORD=$(openssl rand -base64 24 | tr '+/' '-_')" >> .env
-docker compose up -d
+docker compose -f deploy/compose.yaml -f deploy/compose.override.yaml exec -T theta-server cat /secrets/admin
 ```
 
-Put your model server into `.env` too, for example `OLLAMA_BASE_URL=http://host.docker.internal:11434`. Do this in a new shell: a `LETTA_PG_URI` that is left from the quick start would point the server at the wrong database.
+Put your model server into `deploy/compose.override.yaml`, for example `OLLAMA_BASE_URL=http://host.docker.internal:11434`. On Linux add `extra_hosts: ["host.docker.internal:host-gateway"]`, or give the address of your model server. Ollama must then listen on more than `127.0.0.1`: set `OLLAMA_HOST=0.0.0.0` for it, and close port 11434 to other machines.
 
-The ports 8283, 8083, 80 and 5432 are open on this machine only. To reach the server from other machines, put a proxy with TLS in front of it.
+The port 8283 is open on this machine only. To reach the server from other machines, put a proxy with TLS in front of it.
 
-**Existing volume?** If your database was created with the old default
-password, rotate it without losing data:
-
-1. Put the old default into `.env` as the database password (the value `letta`) and start the stack.
-2. Generate the new password into a shell variable, then pipe the `ALTER USER` statement into psql — the password never appears on a command line. Update `.env` to the new value before dropping the variable:
-   ```bash
-   NEWPW="$(openssl rand -base64 24 | tr '+/' '-_')"
-   printf "ALTER USER letta PASSWORD '%s';\n" "$NEWPW" | docker compose exec -T letta_db psql -U letta -d letta
-   grep -v '^LETTA_PG_PASSWORD=' .env > .env.new
-   printf '%s=%s\n' LETTA_PG_PASSWORD "$NEWPW" >> .env.new
-   mv .env.new .env && chmod 600 .env
-   unset NEWPW
-   ```
-3. If you set `LETTA_PG_URI`, update its password part too, then restart the stack.
-
-While the server connects with the old default password, it logs a warning at every start.
+**Next:** create an app credential, see [Who may do what](#who-may-do-what). If you are the only user, set `LETTA_ADMIN_DATA_PLANE=allow` in `deploy/compose.override.yaml` instead, and go on with [step 5](#5-create-an-agent) on port 8283.
 
 ### TLS
 

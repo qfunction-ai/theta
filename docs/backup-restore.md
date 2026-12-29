@@ -4,11 +4,11 @@ Theta keeps state in three places. A backup needs all three.
 
 | What | Where | Notes |
 |---|---|---|
-| The database | The image's internal Postgres: `/var/lib/postgresql/data` in the container. An external Postgres: wherever `LETTA_PG_URI` points. | Agents, memory, messages, tools, providers, policies, and secrets (stored encrypted — since v0.16.44 an encryption key is required). |
-| The data directory | `/data/letta` in the container | Agent files, the tool execution directory and logs. With the internal Postgres, also `pg_password`, the generated database password (a copy also lives in the database directory). Holds `keys/` too — see below. |
-| The encryption key | In the single-container image: `/data/letta/keys/encryption_key`, generated on first boot. Everywhere else: `LETTA_ENCRYPTION_KEY` (or the file named by `LETTA_ENCRYPTION_KEY_FILE`) in your deployment's secret store. | **Back up `keys/` as a separate artefact** — see below. Without the key, the secrets in a restored database can't be decrypted. Back it up with the same care as the data, and restore with the same key. |
+| The database | Its own container, with the volume `theta-database`. An external Postgres: wherever `LETTA_PG_URI` points. | Agents, memory, messages, tools, providers, policies, and secrets (stored encrypted — since v0.16.44 an encryption key is required). |
+| The keys and the passwords | The volume `theta-keys`, in the container of the setup: `/secrets`. | The encryption key and the passwords of the server and of the database. **Back up this volume as a separate artefact** — see below. Without the key, the secrets in a restored database can't be decrypted. |
+| The agents' files | The volume `theta-agent-files`: `/data/agent-files` in the server's container. | Agent files and the tool execution directory. |
 
-Put both directories on volumes. A container whose database directory isn't on a volume loses its data when it's recreated.
+Put all three volumes on the disk. A container whose volume isn't on the disk loses its data when it's replaced.
 
 ## The encryption key
 
@@ -16,9 +16,9 @@ Since v0.16.44 an encryption key is required: without one the server refuses to 
 
 1. `LETTA_ENCRYPTION_KEY` in the environment;
 2. the file named by `LETTA_ENCRYPTION_KEY_FILE`;
-3. in the single-container image, the generated file `/data/letta/keys/encryption_key` (created on first boot, mode 0600 inside a 0700 directory, owned by root, and reused on every later boot — never replaced).
+3. in the containers, the generated file `/secrets/encryption_key` (created by the first container, mode 0400 inside a 0700 directory, owned by root, and reused on every later start — never replaced).
 
-Compose and external-database users must set `LETTA_ENCRYPTION_KEY`; the image generates what they would otherwise have to manage. Never put the key and the data in the same archive: one stolen file must not hold both.
+The containers generate what you would otherwise have to manage. Never put the key and the data in the same archive: one stolen file must not hold both.
 
 ## Back up `keys/` separately
 
