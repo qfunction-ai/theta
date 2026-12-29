@@ -37,7 +37,7 @@ ENV_VAR = "LETTA_LANDLOCK_TCP_CONNECT_PORTS"
 
 
 def reserved_tcp_ports(env=None):
-    """RESERVED_TCP_PORTS plus the server's PORT (startup.sh serves the API on it) when it is set."""
+    """RESERVED_TCP_PORTS plus the server's PORT (the server serves the API on it) when it is set."""
     env = os.environ if env is None else env
     out = dict(RESERVED_TCP_PORTS)
     port = str(env.get("PORT", "")).strip()

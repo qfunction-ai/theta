@@ -474,19 +474,18 @@ def test_on_sqlite_preflight_skips(monkeypatch, caplog):
 # ---- static wiring ----
 
 
-def test_startup_sh_runs_preflight_after_the_migration_and_before_the_collector():
-    start = (ROOT / "letta" / "server" / "startup.sh").read_text()
+def test_the_migration_runs_the_preflight_after_the_migration():
+    """The preflight is in the migration now, and it runs after the
+    migration of the schema."""
+    start = (ROOT / "letta" / "cli" / "migrate_cli.py").read_text()
     lines = start.splitlines()
-    alembic_idx = [i for i, line in enumerate(lines) if "alembic upgrade head" in line]
-    preflight_idx = [i for i, line in enumerate(lines) if "letta deployment preflight" in line and not line.strip().startswith("#")]
-    collector_idx = [i for i, line in enumerate(lines) if "otelcol-contrib" in line]
-    exec_idx = [i for i, line in enumerate(lines) if line.strip() == "exec $CMD"]
-    assert alembic_idx and preflight_idx and collector_idx and exec_idx
-    assert alembic_idx[0] < preflight_idx[0] < collector_idx[0] < exec_idx[0]
-    # a non-zero exit is mapped to a message and re-raised with the same code
-    assert 'exit "$preflight_rc"' in start
-    for code in ("2", "3", "4"):
-        assert f"{code})" in start
+    alembic_idx = [i for i, line in enumerate(lines) if '"upgrade", "head"' in line]
+    preflight_idx = [i for i, line in enumerate(lines) if '"deployment", "preflight"' in line]
+    assert alembic_idx and preflight_idx
+    assert alembic_idx[0] < preflight_idx[0]
+    # the preflight's own exit code becomes the command's
+    assert "stop(done.returncode, *lines)" in start
+    assert 'if done.returncode in (2, 3):' in start
     # the preflight is NOT exported into the environment
     assert "export LETTA_ENCRYPTION_KEY" not in start
 

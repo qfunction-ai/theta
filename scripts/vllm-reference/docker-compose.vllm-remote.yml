@@ -9,7 +9,7 @@
 #   UK="$(security find-generic-password -s vllm-host-api-key -w)"
 #   PK="$(security find-generic-password -s vllm-proxy-key -w)"
 #   VLLM_UPSTREAM_KEY="$UK" VLLM_PROXY_KEY="$PK" \
-#   docker compose -f scripts/smoke/docker-compose.smoke.yml \
+#   docker compose -f deploy/compose.yaml \
 #                  -f scripts/vllm-reference/docker-compose.vllm-remote.yml up -d
 #   unset UK PK
 # Rule (GPU scope REV 2, change 3): the key variables are set ONLY for `compose up`
@@ -21,17 +21,17 @@
 # KEY TRANSPORT (the operator's ruling, option (b) with no file): the keys reach the
 # proxy through the PROXY CONTAINER'S ENVIRONMENT ONLY. No key file is written anywhere
 # on the host. The proxy service takes VLLM_PROXY_KEY and VLLM_UPSTREAM_KEY from the
-# variables given to `docker compose … up`; letta carries the PROXY key only
+# variables given to `docker compose … up`; theta-server carries the PROXY key only
 # (VLLM_API_KEY); the upstream key is never referenced by the letta service.
 #
-# Topology:   letta ──(default net)──> vllm-proxy ──(host.docker.internal:8000 = the tunnel)──> vLLM
-# The isolation property in this mode is NOT network separation: letta (and tool code,
+# Topology:   theta-server ──(default net)──> vllm-proxy ──(host.docker.internal:8000 = the tunnel)──> vLLM
+# The isolation property in this mode is NOT network separation: theta-server (and tool code,
 # which shares its network position) can reach the tunnel. The barrier is vLLM's own
 # key check — proven by check_vllm_isolation.sh's remote mode (direct no-key -> 401,
 # direct wrong-key -> 401, and N-3: the proxy key is unreadable inside the sandbox).
 
 services:
-  letta:
+  theta-server:
     # Same contract as the local overlay: the server path is server -> proxy -> tunnel
     # -> vLLM; Theta never talks to the tunnel directly. OPENAI_API_KEY must stay
     # empty: Theta falls back to it for OpenAI-compatible endpoints. The PROXY key
@@ -40,7 +40,7 @@ services:
       - VLLM_API_BASE=http://vllm-proxy:8080/v1
       - VLLM_API_KEY=${VLLM_PROXY_KEY:?set VLLM_PROXY_KEY from the vllm-proxy-key Keychain item first}
       - OPENAI_API_KEY=
-    networks: [default]
+    networks: [theta-vllm]
 
   vllm-proxy:
     # The ONLY other service in this overlay. Upstream = the tunnel on the Docker host
@@ -71,9 +71,14 @@ services:
     user: "101:101"
     mem_limit: 256m
     cpus: 0.5
-    networks: [default]
+    networks: [theta-vllm]
     # No depends_on: there is no vllm service here. The tunnel is the operator's; if it is
     # down, the isolation check's controls fail and the session stops (never re-open
     # the tunnel myself).
     # No `ports:` — the proxy is reachable only from containers on the compose default network.
     # No `secrets:` — the keys arrive via the environment per the operator's ruling.
+
+networks:
+  # the network of the server and the proxy: the server reaches the proxy
+  # over it, and nothing else is on it
+  theta-vllm: {driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: isolated}}

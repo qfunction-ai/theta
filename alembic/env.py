@@ -23,9 +23,9 @@ if is_postgres:
 
     # configparser reads this value, and there a single % begins the name of another one
     config.set_main_option("sqlalchemy.url", sync_pg_uri.replace("%", "%%"))
-    # v0.16.42 S-16: never print the password. This line runs on every server start
-    # (startup.sh runs `alembic upgrade head`), so the full URI reached the container
-    # log, and from there any log collector.
+    # v0.16.42 S-16: never print the password. This line runs on every
+    # migration, so the full URI reached the log of the container, and from
+    # there any log collector.
     from sqlalchemy.engine import make_url
 
     print("Using database: ", make_url(sync_pg_uri).render_as_string(hide_password=True))

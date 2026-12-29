@@ -40,7 +40,7 @@ def no_env_home_empty(tmp_path, monkeypatch):
 
 def test_the_resolver_finds_the_key_in_the_image_data_dir(no_env_home_empty):
     """The docker exec'd CLI has no LETTA_DIR: the managed-file lookup must
-    also consult the image's /data/letta, the same choice startup.sh makes."""
+    also consult the image's /data/theta, the same choice the setup makes."""
     from letta.settings import settings
 
     (no_env_home_empty["data"] / "keys" / "encryption_key").write_text(KEY)

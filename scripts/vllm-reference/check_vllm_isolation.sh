@@ -6,7 +6,7 @@
 #   - a canary self-test proves the comparison function fails when it should.
 #
 # Usage (from the Theta repo root, stack already up):
-#   COMPOSE="docker compose -f scripts/smoke/docker-compose.smoke.yml -f docker-compose.vllm.yml" \
+#   COMPOSE="docker compose -f <repo>/deploy/compose.yaml -f docker-compose.vllm.yml" \
 #   VLLM_SECRETS_DIR=/path/to/secrets VLLM_SERVED_NAME=gemma-4-26b bash check_vllm_isolation.sh
 set -euo pipefail
 

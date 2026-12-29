@@ -29,7 +29,7 @@ from letta.helpers.step_ceiling import clamp_max_steps
 from letta.settings import Settings
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-WITNESS = ROOT / "scripts/smoke/backup_witness.sh"  # noqa: F841  (anchor for reviewers skimming the file list)
+WITNESS = ROOT / "scripts/smoke/smoke_test.sh"  # noqa: F841  (anchor for reviewers skimming the file list)
 
 
 # ---- helper units ----

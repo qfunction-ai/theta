@@ -1,7 +1,7 @@
 """v0.16.44: `letta deployment preflight` — converge stored secrets to the
 current encryption key, guarded by a key-check row.
 
-One-off (idempotent) admin command, run by startup.sh after the database
+One-off (idempotent) admin command, run by `theta migrate` after the database
 migration and available standalone:
 
     docker exec <container> letta deployment preflight
@@ -374,7 +374,7 @@ def maintenance(
     host: str = typer.Option("0.0.0.0", "--host"),
     port: int = typer.Option(8283, "--port"),
 ) -> None:
-    """Serve the maintenance 503 state in the foreground (startup.sh runs
+    """Serve the maintenance 503 state in the foreground (the server runs
     this when the preflight stops with 2 or 3, so the container stays up
     and `docker exec … letta …` works while Postgres holds the data)."""
     from letta.server.maintenance import REASON_AMBIGUOUS_SECRETS, REASON_KEY_MISMATCH, run_maintenance_server
@@ -648,7 +648,7 @@ async def verify_key_check_async() -> None:
 
 
 def preflight_exit_meaning(code: int) -> str:
-    """What a non-zero preflight exit means (for startup.sh callers and
+    """What a non-zero preflight exit means (for the callers of the migration and
     tests of the static wiring)."""
     return {
         2: KEY_MISMATCH_MESSAGE,

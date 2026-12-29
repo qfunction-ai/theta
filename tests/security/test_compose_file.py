@@ -259,6 +259,15 @@ def test_the_tools_hold_nothing(services):
     assert {k.split("_")[0] for k in env_of(s)} <= {"THETA", "LETTA"}
 
 
+def test_the_redis_saves_nothing(services):
+    """Its data is a cache: it is not worth keeping, and nothing of it is kept."""
+    s = services["theta-redis"]
+    command = " ".join(s["command"])
+    assert 'save ""' in command, "the database of the cache is never written to disk"
+    # the only volume it has is the one with its password
+    assert set(mounts_of(s)) == {"theta-secrets-redis"}
+
+
 def test_who_reads_which_secret(services):
     def files(name):
         return {k: Path(v).name for k, v in env_of(services[name]).items() if k.endswith("_FILE")}

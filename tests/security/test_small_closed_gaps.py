@@ -70,18 +70,25 @@ def test_background_work_keeps_its_app():
     assert re.search(r"LettaAgentBatch\((?:(?!\n {16}\)).)*principal_id=batch_row\.principal_id", the_batches, re.S)
 
 
-def _the_redis_config():
-    the_text = (ROOT / "letta/server/startup.sh").read_text()
-    return re.search(r"<<REDISCONF\n(.*?)\nREDISCONF", the_text, re.S)[1].replace("${REDIS_PASSWORD}", "a-password-for-the-test")
+def _the_redis_command():
+    """The configuration of the Redis of the product comes through its
+    input, so that the password is in no list of processes."""
+    the_text = (ROOT / "deploy" / "compose.yaml").read_text()
+    m = re.search(r"command: \[(.*?)\]", the_text[the_text.index("theta-redis:") :], re.S)
+    assert m, "the product's file has no command for its Redis"
+    return m.group(1)
 
 
 def test_the_built_in_redis_writes_no_file():
-    assert 'save ""' in _the_redis_config().splitlines()
+    command = _the_redis_command()
+    assert "save" in command and "\\\"\\\"" in command, command
+    # the password comes from the file, not from the arguments of a command
+    assert "cat /secrets/redis" in command, command
 
 
 @pytest.mark.skipif(not shutil.which("redis-server"), reason="needs redis-server")
 def test_the_built_in_redis_saves_nothing_when_it_runs(tmp_path):
-    (tmp_path / "redis.conf").write_text(_the_redis_config() + "\nport 0\nunixsocket redis.sock\n")
+    (tmp_path / "redis.conf").write_text(_the_redis_command() + "\nport 0\nunixsocket redis.sock\n")
     the_server = subprocess.Popen(["redis-server", "redis.conf"], cwd=tmp_path, stdout=subprocess.DEVNULL)
 
     def _ask(*some_words):

@@ -2,7 +2,7 @@
 
 The reencrypt command used to test only the LETTA_ENCRYPTION_KEY environment
 field, so the documented maintenance recovery (`docker exec … letta secrets
-reencrypt`) failed in the keyless-generated-key deployment where startup.sh
+reencrypt`) failed in the keyless-generated-key deployment where the setup
 writes the key to `keys/encryption_key` and nothing is in the environment —
 while the server and the deployment preflight, which use
 `settings.resolved_encryption_key()`, accepted the very same key. Both CLI

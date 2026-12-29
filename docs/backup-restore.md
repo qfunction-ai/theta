@@ -20,45 +20,36 @@ Since v0.16.44 an encryption key is required: without one the server refuses to 
 
 The containers generate what you would otherwise have to manage. Never put the key and the data in the same archive: one stolen file must not hold both.
 
-## Back up `keys/` separately
+## Back up the keys separately
 
-The data archive excludes the key directory (`tar --exclude=./keys`), and `keys/` is archived on its own — with the image's GNU tar, exactly as the witness does (BusyBox tar in other images behaves differently):
+The volume of the keys holds the original of every secret, and it is the one that belongs into a backup. **Back it up as an artefact of its own** — one stolen file must not hold both the key and the data.
 
-```bash
-# the key tarball (separate artefact):
-docker run --rm --entrypoint sh -v <data-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/keys.tgz -C /v ./keys"
-```
-
-Keep `keys.tgz` wherever you keep `LETTA_ENCRYPTION_KEY` — a credential store, not the backups shelf. Restore puts the directory back at mode 0700 and the file at 0600, owned by root, in the same `docker run` form:
+With the stack stopped, so that nothing writes while the archives are made:
 
 ```bash
-docker run --rm --entrypoint sh -v <data-volume>:/v -v "$PWD":/b:ro <image> \
-  -c "tar xzpf /b/keys.tgz -C /v ./keys && chmod 700 /v/keys && chmod 600 /v/keys/encryption_key && chown root:root /v/keys /v/keys/encryption_key"
+docker compose -f deploy/compose.yaml -f deploy/compose.override.yaml stop
+# the keys: one archive, on its own
+docker run --rm --entrypoint sh -v <keys-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/keys.tgz -C /v ."
+# the database, with the stack still stopped
+docker run --rm --entrypoint sh -v <database-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/database.tgz -C /v ."
+# the agents' files
+docker run --rm --entrypoint sh -v <agent-files-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/agent-files.tgz -C /v ."
+docker compose -f deploy/compose.yaml -f deploy/compose.override.yaml start
 ```
 
-## Internal Postgres (the image's default)
+You now hold three archives: `keys.tgz`, `database.tgz` and `agent-files.tgz`. Also record the image you were running (`docker image inspect --format '{{.Id}}' <image>`).
 
-Back up with the stack stopped, so the database files are consistent (the image's GNU tar, as the witness uses):
+## The order in which they come back
 
-```bash
-# everything, also a database that runs in a container of its own
-docker compose stop
-docker run --rm --entrypoint sh -v <pgdata-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/pgdata.tgz -C /v ."
-# the data, and with it the file RESTORED: a server that finds it knows that it was put back.
-# It goes into the archive only, never into the live volume.
-docker run --rm --entrypoint sh -v <data-volume>:/v:ro -v "$PWD":/b <image> -c \
-  "mkdir -p /tmp/m && date -u +%FT%T.%NZ > /tmp/m/RESTORED && tar czf /b/data.tgz --exclude='./keys' -C /v . -C /tmp/m ./RESTORED"
-docker run --rm --entrypoint sh -v <data-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/keys.tgz -C /v ./keys"
-docker compose start
-```
+1. **The keys.** Create the empty volume, untar `keys.tgz` into it preserving ownership (`tar xzpf`), and keep the modes: 0700 for the folder, 0400 for the file, owned by root. **Do not set `LETTA_ENCRYPTION_KEY`** when the key file is restored — the file is reused as-is. If you do set one, it must hold the **same** key as the file: a different key is a key-resolution refusal, not maintenance mode — the migration stops with its error code and the server stops with an error naming both key sources.
+2. **The database.** Create the empty volume, untar `database.tgz` into it, and start the stack: the migration runs at the start, and it writes the check row for the key.
+3. **The agents' files.** Create the empty volume and untar `agent-files.tgz` into it. The server may run without them, but the agents' files are gone until they are back.
 
-You now hold three archives: `data.tgz` (without `keys/`), `pgdata.tgz`, and `keys.tgz`. Also record the image you were running (`docker image inspect --format '{{.Id}}' <image>`).
-
-To restore, create empty volumes, untar into them preserving ownership (`tar xzpf`), restore `keys/` back into the data volume at mode 0700 (directory) and 0600 (file) owned by root, and start the **same image version**. Do **not** set `LETTA_ENCRYPTION_KEY` when restoring an image install whose `keys/` you restored — the key file is reused as-is. If you do set one, it must hold the **same** key as the file: a different key is a key-resolution refusal, not maintenance mode — the preflight stops with its error code and the container stops with an error naming both key sources. Upgrade afterwards in the usual way: migrations run at startup. **App credentials don't work yet: see "After a restore" below.**
+Start the **same image version**. Upgrade afterwards in the usual way: the migrations run at the start. **App credentials don't work yet: see "After a restore" below.**
 
 ## External Postgres
 
-Use your database's normal backup (`pg_dump -Fc`, or your managed service's snapshots), plus the `/data/letta` volume (without `keys/`, and with the file `RESTORED`: the `data.tgz` command above), plus `keys.tgz` if you run the image, or your copy of `LETTA_ENCRYPTION_KEY`. Always restore into a **new, empty** database, never into one that already holds tables: the audit log has a schema of its own, which stays when you drop the others, and events that are loaded into an existing log get the wrong time. Then start Theta against the restored database with the same key; migrations run at startup.
+Use your database's normal backup (`pg_dump -Fc`, or your managed service's snapshots), plus the volume of the agents' files, plus `keys.tgz` or your copy of `LETTA_ENCRYPTION_KEY`. Always restore into a **new, empty** database, never into one that already holds tables: the audit log has a schema of its own, which stays when you drop the others, and events that are loaded into an existing log get the wrong time. Then start Theta against the restored database with the same key; the migrations run at the start.
 
 ## After a restore: app credentials wait for a person
 
@@ -108,7 +99,7 @@ own records before you confirm. Also look at the organization: if you took one a
 volumes, or a copied volume:
 
 ```bash
-docker run --rm --entrypoint sh -v <data-volume>:/v <image> -c "date -u +%FT%T.%NZ > /v/RESTORED"
+docker run --rm --entrypoint sh -v <agent-files-volume>:/v <image> -c "date -u +%FT%T.%NZ > /v/RESTORED"
 ```
 
 If you move a server on purpose and nothing was revoked meanwhile, you can delete the file from the volume before the start.
@@ -145,35 +136,6 @@ A v0.16.44 database stores marked ciphertext, which v0.16.43 can read — what i
 
 A plain image swap to v0.16.43 is **not supported**: this release adds database migrations (deployment state, security-event scope, principals) that the older release does not know about, so the older image would run against a schema it cannot use. Restore the backup taken before the upgrade instead.
 
-## Moving from Postgres 15 to 17
-
-This is about the image with the database inside.
-
-Since 0.16.44 the image holds Postgres 17. It refuses to start on a data
-directory initialised by an older major — it prints the
-dump-and-restore instructions and leaves the directory untouched.
-Dump with `pg_dumpall` from the old image, strip the old client's
-restriction markers with a filtered copy (the new client refuses a
-marker it did not mint and would restore the later sections into the
-wrong database):
-
-```bash
-grep -vE '^\\(un)?restrict ' letta-dump.sql > letta-dump.clean.sql
-```
-
-Then restore with the sequence a release test uses:
-
-1. Start the new image on an **empty** data volume, with the postgres
-   command overridden so no server, migrations or seed run:
-   `docker run -d --name <tmp> -v <data-volume>:/var/lib/postgresql/data -e POSTGRES_USER=letta -e POSTGRES_PASSWORD=<pw> -e POSTGRES_DB=letta <new-image> postgres -c listen_addresses=''`
-2. Restore into it with the same user and database:
-   `docker exec -i <tmp> psql -U letta -d postgres -q < letta-dump.clean.sql`
-3. Stop that container (`docker stop <tmp>`).
-4. Start the new image normally on the same volume.
-
-Fresh installs are unaffected: new volumes initialise directly on 17.
-Compose and external databases are unaffected.
-
 ## Turning on encryption on an existing install
 
 If the server ran without an encryption key, secrets (agent API keys, provider keys, MCP tokens) were stored as plaintext. Since v0.16.44 setting a key is enough to encrypt them; how depends on the install:
@@ -198,4 +160,4 @@ Values that could be either plain text or encrypted with another key ("ambiguous
 
 ## Tested
 
-`scripts/smoke/backup_witness.sh` runs this procedure end to end against the image. It creates an agent with memory, a file, a policy and an encrypted secret, backs up (the data volumes without `keys/`, and `keys.tgz` separately), wipes every volume, restores (`keys/` back at 0700/0600), and checks that all of it comes back. Since v0.16.44 generation 1 runs with the **generated** key (no `LETTA_ENCRYPTION_KEY`), and the different-key generation expects maintenance mode — HTTP 503, reason `key_mismatch` — rather than handing tools garbage. `BKP_ENV_KEY=1` keeps the older compose variant that sets `LETTA_ENCRYPTION_KEY`. The release evidence records its result.
+Open: the tests for this procedure come with the new backup.

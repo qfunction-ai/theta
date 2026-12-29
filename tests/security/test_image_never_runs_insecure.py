@@ -2,7 +2,6 @@
 
 import os
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -77,24 +76,3 @@ def test_the_server_itself_ends_before_it_opens_a_port(image, tmp_path, spelling
     said = done.stdout + done.stderr
     assert done.returncode == 1 and "refused in the container" in said, said[-2000:]
     assert "Server running at" not in said
-
-
-def _the_scripts_check(**settings):
-    """The part of the start script that decides, as it stands there."""
-    script = (ROOT / "letta/server/startup.sh").read_text()
-    part = script[script.index("# The container never runs without authentication") : script.index("# Function to wait for PostgreSQL")]
-    done = subprocess.run([shutil.which("sh"), "-euc", part + "\necho goes on"], env={"PATH": os.environ["PATH"], **settings}, capture_output=True, text=True)
-    return done.returncode, done.stdout
-
-
-@pytest.mark.parametrize("setting", ["LETTA_SERVER_SECURE", "SECURE"])
-@pytest.mark.parametrize("spelling", ["false", "False", "FALSE"])
-@pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0"])
-def test_the_start_script_ends_on_every_spelling(setting, spelling, host):
-    code, said = _the_scripts_check(**{setting: spelling, "HOST": host})
-    assert code == 1 and f"{setting}=false" in said and "LETTA_SERVER_PASSWORD" in said and "goes on" not in said
-
-
-@pytest.mark.parametrize("settings", [{}, {"LETTA_SERVER_SECURE": "true"}, {"SECURE": "true"}, {"LETTA_SERVER_SECURE": "true", "SECURE": "true"}, {"SECURE": ""}])
-def test_the_start_script_goes_on_with_authentication(settings):
-    assert _the_scripts_check(HOST="0.0.0.0", **settings) == (0, "goes on\n")

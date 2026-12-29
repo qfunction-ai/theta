@@ -113,13 +113,12 @@ preflight() {  # $1 = smoke|upg. Returns 4 with nothing run when a requirement i
     || { echo "REFUSED: the GitHub credentials can't read $REPO#$ISSUE; set GH_TOKEN or GH_TOKEN_CMD (nothing was run)" >&2; return 4; }
 }
 
-run_kind() {  # $1 = smoke|upg|keys
+run_kind() {  # $1 = smoke|keys
   local kind="$1" rig
   case "$kind" in
     smoke) rig="scripts/smoke/smoke_test.sh" ;;
-    upg)   rig="scripts/smoke/upg_witness.sh" ;;
     keys)  rig="scripts/smoke/endpoint_key_witness.sh" ;;
-    *) echo "usage: $0 smoke|upg|keys|self-test" >&2; return 1 ;;
+    *) echo "usage: $0 smoke|keys|self-test" >&2; return 1 ;;
   esac
   [ -f "$rig" ] || { echo "missing $rig" >&2; return 1; }
   preflight "$kind" || return 4

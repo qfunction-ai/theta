@@ -363,7 +363,7 @@ def _constants_letta_dir() -> str:
 
 def _read_secret_file(path: str, treat_unreadable_as_absent: bool = False) -> Optional[str]:
     """Read a 0600 secret file as text with one trailing newline stripped
-    (matching `$(cat ...)` shell semantics, which is how startup.sh reads
+    (matching `$(cat ...)` shell semantics, which is how the setup reads
     the same files). Returns None when the file does not exist — and, for
     the Postgres password files only, when it exists but cannot be read
     (PGDATA is 0700 postgres-owned, so a non-root process can hit
@@ -388,7 +388,7 @@ def _read_secret_file(path: str, treat_unreadable_as_absent: bool = False) -> Op
 
 
 def _read_managed_pg_password() -> Optional[str]:
-    """The internal-Postgres password file, in the same order startup.sh
+    """The internal-Postgres password file, in the same order the setup
     reads them: the PGDATA copy first (it wins when both exist), then the
     LETTA_DIR copy. Returns None when neither exists or neither is
     readable (callers keep their existing fallback)."""
@@ -407,12 +407,12 @@ def _read_managed_pg_password() -> Optional[str]:
 # docker exec'd CLI — which inherits no environment — still resolves the
 # same key the server uses.
 _MANAGED_KEY_SUBPATH = os.path.join("keys", "encryption_key")
-# The image's data directory: startup.sh exports LETTA_DIR=/data/letta into
+# The image's data directory: the server gets LETTA_DIR=/data/theta into
 # its own process, but a `docker exec`'d CLI inherits the container
 # environment — where LETTA_DIR may be unset — and would otherwise resolve
 # the managed files at ~/.letta and miss them. When LETTA_DIR is unset the
 # managed-location lookup checks this directory too (the same choice
-# startup.sh makes); an explicitly set LETTA_DIR is never widened.
+# the setup makes); an explicitly set LETTA_DIR is never widened.
 _IMAGE_DATA_DIR = "/data/letta"
 _KEY_CHARSET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 _KEY_MIN_LENGTH = 32
@@ -796,7 +796,7 @@ class Settings(BaseSettings):
     encryption_key: Optional[str] = None
     # v0.16.44: the key may instead come from a file (LETTA_ENCRYPTION_KEY_FILE),
     # or from the default managed location <letta_dir>/keys/encryption_key that
-    # startup.sh writes; see resolved_encryption_key() for the order and the
+    # the setup writes; see resolved_encryption_key() for the order and the
     # validation rules.
     encryption_key_file: Optional[str] = None
     # v0.16.39: refuse to start when secrets would be stored in plaintext.
@@ -838,7 +838,7 @@ class Settings(BaseSettings):
         1. the LETTA_ENCRYPTION_KEY environment variable (this field);
         2. the file named by LETTA_ENCRYPTION_KEY_FILE (this field);
         3. <letta_dir>/keys/encryption_key, the managed location
-           startup.sh writes, when that file exists — this lets a docker
+           the setup writes, when that file exists — this lets a docker
            exec'd CLI find the key without environment variables.
 
         File contents are read as text with one trailing newline stripped
@@ -898,9 +898,9 @@ class Settings(BaseSettings):
             return f"postgresql+pg8000://{self.pg_user}:{quote(self.pg_password, safe='')}@{self.pg_host}:{self.pg_port}/{self.pg_db}"
         else:
             # v0.16.44: in the single-container internal-Postgres layout the
-            # password lives in a 0600 file (startup.sh writes it); a
+            # password lives in a 0600 file (the setup writes it); a
             # docker exec'd CLI has no env vars, so read the same files in
-            # the same order startup.sh does. The password is URL-escaped
+            # the same order the setup does. The password is URL-escaped
             # and is never logged or included in exception text.
             managed_password = _read_managed_pg_password()
             if managed_password is not None:

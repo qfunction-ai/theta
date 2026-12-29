@@ -334,10 +334,16 @@ fi
 
 : "${SMOKE_IMAGE:?set SMOKE_IMAGE (the image under test)}"
 export SMOKE_IMAGE
+# the product's file names the image THETA_IMAGE
+export THETA_IMAGE="${SMOKE_IMAGE}"
 PORT="${K8_PORT:-8287}"
 export SMOKE_PORT="${PORT}"   # the base compose maps ${SMOKE_PORT} -> 8283
 BASE="http://localhost:${PORT}"
-SRV_PW="${SMOKE_PASSWORD:-smoke-test-password}"
+# the password of the server: from the secrets of the running server
+SRV_PW="${SMOKE_PASSWORD:-}"
+if [ -z "${SRV_PW}" ]; then
+  SRV_PW="$(compose exec -T theta-server cat /secrets/admin 2>/dev/null | tr -d '\r\n')"
+fi
 K8_SERVER_CANARY="k8-server-canary-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
 BYOK="k8-byok-canary-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
 # The base compose file interpolates VLLM_API_KEY from the N3_CANARY variable
@@ -350,7 +356,7 @@ export N3_CANARY
 export K8_BYOK_CANARY="$BYOK"   # for the stub-driven test of this script (tests/security); compose ignores it
 UA="User-Agent: letta-client/1.0"
 
-compose() { docker compose -f scripts/smoke/docker-compose.smoke.yml -f scripts/smoke/docker-compose.k8-override.yml -p k8-smoke "$@"; }
+compose() { docker compose -f deploy/compose.yaml -f scripts/smoke/endpoint_key_witness.compose.yaml -p k8-smoke "$@"; }
 cleanup() { [ "${K8_KEEP:-0}" = "1" ] || compose down -v >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 api() {  # method path [json] -> prints "<code> <body>"
@@ -368,8 +374,8 @@ api() {  # method path [json] -> prints "<code> <body>"
 json_id() { python3 -c 'import json,sys
 try: print(json.loads(sys.stdin.read().split(" ",1)[1])["id"])
 except Exception: pass'; }
-psql_k8() {  # SQL on stdin, as the rig's _rig_psql
-  compose exec -T letta sh -c 'PGPASSWORD=$(cat "${LETTA_DIR:-/data/letta}/pg_password" 2>/dev/null) exec psql -U letta -d letta -tA -v ON_ERROR_STOP=1'
+psql_k8() {  # SQL on stdin, in the database's own container, over its socket
+  compose exec -T theta-db psql -U theta_owner -d theta -tA -v ON_ERROR_STOP=1
 }
 sink_lines() { compose exec -T keysink sh -c 'cat /tmp/key_sink.jsonl 2>/dev/null' | wc -l | tr -d ' '; }
 sink_since() {  # $1 = line count at the mark; writes the new lines to $2

@@ -612,7 +612,7 @@ class ProxyTest(unittest.TestCase):
 
     def test_the_waiting_times_are_the_ones_we_promise(self):
         """Nobody waits a quarter of an hour in a test, so this one reads the file."""
-        text = (self.r.dir / "run" / "nginx.conf").read_text()
+        text = (self.r.dir / "run" / "proxy.conf").read_text()
         chat = text[text.index("location = /v1/chat/completions {") :]
         chat = chat[: chat.index("}\n\n")]
         self.assertIn("proxy_read_timeout 900s;", chat)
@@ -790,7 +790,7 @@ class ProxyTest(unittest.TestCase):
         c = http.client.HTTPConnection("127.0.0.1", self.r.health, timeout=5)
         c.request("GET", "/healthz")
         self.assertEqual(c.getresponse().status, 200)
-        self.assertIn(f"listen 127.0.0.1:{self.r.health};", (self.r.dir / "run" / "nginx.conf").read_text())
+        self.assertIn(f"listen 127.0.0.1:{self.r.health};", (self.r.dir / "run" / "proxy.conf").read_text())
 
 
 if __name__ == "__main__":

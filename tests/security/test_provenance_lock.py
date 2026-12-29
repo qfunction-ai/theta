@@ -388,7 +388,7 @@ def test_check_vllm_isolation_stage1_unset_inputs_fail(tmp_path):
     env = {
         "PATH": "/usr/bin:/bin",
         "VLLM_SECRETS_DIR": str(tmp_path),
-        "COMPOSE": "docker compose -f scripts/smoke/docker-compose.smoke.yml",
+        "COMPOSE": "docker compose -f deploy/compose.yaml",
         "VLLM_SERVED_NAME": "test-served-name",
         # LETTA_BASE, LETTA_PASSWORD, N3_ONLY unset; PROBE_KEY resolves to the placeholder
     }

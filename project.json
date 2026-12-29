@@ -26,7 +26,7 @@
     "dev": {
       "executor": "@nxlv/python:run-commands",
       "options": {
-        "commands": ["./otel/start-otel-collector.sh", "uv run letta server"],
+        "commands": ["uv run letta server"],
         "parallel": true,
         "cwd": "apps/core"
       }
@@ -35,7 +35,6 @@
       "executor": "@nxlv/python:run-commands",
       "options": {
         "commands": [
-          "./otel/start-otel-collector.sh",
           "uv run letta server --debug --reload"
         ],
         "parallel": true,

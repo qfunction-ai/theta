@@ -1,16 +1,16 @@
 # vLLM reference deployment — DRAFT (2026-11-26), untested: written without a GPU or Docker daemon.
 # Implements ER-8.4 as described in the "vLLM Testing Process" doc. Overlay on the Theta smoke compose:
 #
-#   docker compose -f scripts/smoke/docker-compose.smoke.yml -f docker-compose.vllm.yml up -d
+#   docker compose -f deploy/compose.yaml -f docker-compose.vllm.yml up -d
 #
 # Before first use, replace every PIN_ME_* value. Never deploy with a tag-only image reference.
 #
-# Topology:   letta ──(default net)──> vllm-proxy ──(inference net, internal)──> vllm
+# Topology:   theta-server ──(default net)──> vllm-proxy ──(inference net, internal)──> vllm
 #   - vllm is attached ONLY to the internal `inference` network: no route to the internet, unreachable from letta.
 #   - vllm-proxy is the only service on both networks; it allowlists two /v1 endpoints and 403s everything else.
 
 services:
-  letta:
+  theta-server:
     # Interim-311 (N-1 landed): Theta now reads VLLM_API_BASE + VLLM_API_KEY. The
     # base points at the PROXY (the only vLLM surface on the default network); the key
     # is the PROXY key from the vllm_proxy_key secret — never the upstream key, which
@@ -20,7 +20,7 @@ services:
       # export VLLM_PROXY_KEY="$(cat "${VLLM_SECRETS_DIR}/proxy_key")" before compose up
       - VLLM_API_KEY=${VLLM_PROXY_KEY:?export VLLM_PROXY_KEY from the proxy_key secret first}
       - OPENAI_API_KEY=   # must stay empty: Theta falls back to it for OpenAI-compatible endpoints
-    networks: [default]
+    networks: [theta-vllm]
 
   vllm-proxy:
     image: nginx/nginx-unprivileged@sha256:b9d79d7aac95e04034fa9db151ec63d82bf3f9dd5fdeca24407901e1e9ff8509
@@ -39,7 +39,7 @@ services:
     user: "101:101"
     mem_limit: 256m
     cpus: 0.5
-    networks: [default, inference]
+    networks: [theta-vllm, inference]
     depends_on:
       vllm:
         condition: service_healthy
@@ -103,6 +103,10 @@ services:
 networks:
   inference:
     internal: true    # no external connectivity: vLLM cannot phone home even if misconfigured
+  # the network of the server and the proxy: the server reaches the proxy
+  # over it, and nothing else is on it
+  theta-vllm:
+    driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: isolated}
 
 secrets:
   vllm_proxy_key:       # what Theta presents to the proxy (stored in Theta as a BYOK provider key)

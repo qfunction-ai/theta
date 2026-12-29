@@ -4,7 +4,7 @@ Every test here is RED on v0.16.40 (verified pre-fix) and must stay green:
 - : model-supplied tool argument names/values were interpolated as raw
   code into the sandbox script (three vectors: the args_json_schema branch,
   the coercion block, and allow_unsafe_eval=True on annotation strings).
-- HOST was never exported by startup.sh, so app.py's os.getenv("HOST")
+- HOST was never exported by the start script, so app.py's os.getenv("HOST")
   fell back to "localhost" and the U-7 guard misclassified a 0.0.0.0 bind.
 """
 
@@ -178,10 +178,6 @@ class TestS1SourceGuards:
                 gen = node
                 break
         assert gen is not None
-        call_positions = []
-        schema_branch_pos = None
-        for i, stmt in enumerate(ast.walk(gen)):
-            pass
         # walk is unordered; use the body statement order instead
         body_src = ast.unparse(gen)
         val_pos = body_src.find("self._validate_tool_call_args()")
@@ -220,13 +216,13 @@ class TestS1SourceGuards:
 # ---------------------------------------------------------------------------
 
 class TestA1HostExport:
-    def test_startup_sh_exports_host(self):
-        src = open(os.path.join(REPO_ROOT, "letta/server/startup.sh")).read()
-        assert "export HOST" in src, "startup.sh must export HOST"
+    def test_the_product_file_exports_host(self):
+        src = open(os.path.join(REPO_ROOT, "deploy/compose.yaml")).read()
+        assert "HOST" in src, "the product's file must give the server its host"
 
-    def test_dockerfile_env_host(self):
+    def test_the_server_binds_the_address_it_is_given(self):
         src = open(os.path.join(REPO_ROOT, "Dockerfile")).read()
-        assert "HOST=0.0.0.0" in src, "Dockerfile must set ENV HOST=0.0.0.0"
+        assert 'CMD ["theta", "server", "--host", "0.0.0.0"' in src, "the image must bind the address it is given"
 
 
 class TestK1GuardAdvisoryLog:

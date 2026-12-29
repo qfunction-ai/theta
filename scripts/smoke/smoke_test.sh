@@ -2378,7 +2378,7 @@ fi
 
 # ---------------------------------------------------------------- check 24
 # check 24 (X-1, v0.16.40 extras review): Redis must ACTUALLY initialize.
-# The image's startup.sh always sets LETTA_REDIS_HOST (external host or
+# The server always gets LETTA_REDIS_HOST (external host or
 # internal redis-server + localhost), so every run exercises this path.
 # The failure class this catches: the redis EXTRA missing from the image —
 # redis_client.py wraps the import in try/except ImportError and silently

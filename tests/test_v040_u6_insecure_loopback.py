@@ -8,7 +8,7 @@ refuses insecure mode unless the bind is loopback.
 The app-module guard lives in the secure-mode init block of
 letta/server/rest_api/app.py (executed at import); the programmatic
 guard lives in start_server(); the container guard lives in
-letta/server/startup.sh (shell, witnessed by the rig/smoke, unit-tested
+the start script of the single container (shell, witnessed by the rig/smoke, unit-tested
 here only for the decision helper).
 """
 

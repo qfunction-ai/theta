@@ -57,7 +57,7 @@ def test_remote_overlay_exists_and_is_proxy_only():
     assert "vllm-proxy:" in text
     # no vllm service: the only service keys are letta and vllm-proxy
     services = re.findall(r"^  ([a-z-]+):$", text, re.M)
-    assert services == ["letta", "vllm-proxy"], services
+    assert services == ["theta-server", "vllm-proxy"], services
     # no depends_on KEY (the comment line mentioning the word must not count)
     assert not re.search(r"^\s+depends_on:", text, re.M)
 
@@ -100,7 +100,7 @@ def test_remote_overlay_secrets_block_is_gone_keys_come_from_env():
     assert re.search(r"- VLLM_PROXY_KEY=\$\{VLLM_PROXY_KEY:\?", proxy_block), proxy_block[-400:]
     assert re.search(r"- VLLM_UPSTREAM_KEY=\$\{VLLM_UPSTREAM_KEY:\?", proxy_block)
     # the letta service references the PROXY key only
-    letta_block = text.split("\n  letta:")[1].split("\n  vllm-proxy:")[0]
+    letta_block = text.split("\n  theta-server:")[1].split("\n  vllm-proxy:")[0]
     assert "VLLM_API_KEY=${VLLM_PROXY_KEY:" in letta_block
     assert "VLLM_UPSTREAM_KEY" not in letta_block
 
@@ -125,7 +125,7 @@ def test_remote_overlay_letta_contract_matches_local():
     assert "VLLM_API_BASE=http://vllm-proxy:8080/v1" in text
     assert "VLLM_API_KEY=${VLLM_PROXY_KEY:" in text
     assert "OPENAI_API_KEY=" in text
-    assert "networks: [default]" in text
+    assert "networks: [theta-vllm]" in text
 
 
 def test_remote_overlay_documents_no_compose_config_with_a_key():
@@ -384,7 +384,7 @@ def test_remote_mode_down_stack_fails_before_the_result_line(tmp_path):
         "COMPOSE": (
             "docker compose --project-directory "
             f"{ROOT}/scripts/vllm-reference "
-            "-f scripts/smoke/docker-compose.smoke.yml "
+            f"-f {ROOT}/deploy/compose.yaml "
             "-f scripts/vllm-reference/docker-compose.vllm-remote.yml"
         ),
         "VLLM_REMOTE": "1",
@@ -432,7 +432,7 @@ def test_local_mode_down_stack_matches_the_pre_change_script(tmp_path):
         "COMPOSE": (
             "docker compose --project-directory "
             f"{ROOT}/scripts/vllm-reference "
-            "-f scripts/smoke/docker-compose.smoke.yml "
+            f"-f {ROOT}/deploy/compose.yaml "
             "-f scripts/vllm-reference/docker-compose.vllm.yml"
         ),
         "VLLM_SECRETS_DIR": str(tmp_path),

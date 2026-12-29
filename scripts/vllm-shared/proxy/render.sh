@@ -118,6 +118,6 @@ ROOM="$(df -Pk "$OUT" | sed -n '2s/^[^ ]* *\([0-9]*\) .*/\1/p')"
 printf 'proxy_set_header Authorization "Bearer %s";\n' "$UPSTREAM_KEY" > "$OUT/upstream_auth.conf"
 sed -e "s|__OUT__|$OUT|g" -e "s|__TLS__|$TLS|g" -e "s|__UPSTREAM__|$UPSTREAM|g" \
     -e "s|__PORT__|$PORT|g" -e "s|__HEALTH_PORT__|$HEALTH_PORT|g" \
-    "$HERE/nginx.conf.template" > "$OUT/nginx.conf"
+    "$HERE/proxy.conf.template" > "$OUT/proxy.conf"
 DONE=yes
 echo "rendered: $COUNT product(s):$NAMES"

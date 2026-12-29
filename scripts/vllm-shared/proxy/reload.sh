@@ -9,8 +9,8 @@ exec 9>"$RUN.lock"; flock 9   # one reload at a time: two would empty each other
 # no key stays behind, however this ends
 trap 'for f in keys.map upstream_auth.conf .seen; do if [ -e "$NEW/$f" ]; then : > "$NEW/$f"; fi; done' EXIT
 "$HERE/render.sh" "$NEW" || { echo "reload refused: the running configuration is unchanged" >&2; exit 1; }
-nginx -t -q -c "$NEW/nginx.conf" || { echo "reload refused: the running configuration is unchanged" >&2; exit 1; }
+nginx -t -q -c "$NEW/proxy.conf" || { echo "reload refused: the running configuration is unchanged" >&2; exit 1; }
 for f in keys.map where.map zones.conf limits.conf tokenize_limits.conf upstream_auth.conf; do cat "$NEW/$f" > "$RUN/$f"; done
-nginx -s reload -c "$RUN/nginx.conf"
+nginx -s reload -c "$RUN/proxy.conf"
 sleep 1   # until the new processes have taken over
 echo "reloaded"

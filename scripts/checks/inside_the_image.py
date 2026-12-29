@@ -26,7 +26,7 @@ FOLDERS = {
 NOT_THERE = "postgres pg_ctl initdb psql redis-server valkey-server otelcol-contrib gosu nginx node npm npx corepack uv uvx pip pip3 gcc cc make curl wget git ssh sudo setpriv".split()
 NOT_LEFT = [
     "/root/.letta", "/app/.git", "/app/tests", "/app/docs", "/app/.env", "/app/certs", "/app/compose.yaml", "/etc/otel", "/etc/redis", "/var/lib/postgresql", "/docker-entrypoint-initdb.d",
-    "/app/letta/server/startup.sh", "/usr/local/bin/letta-entrypoint.sh", "/tmp/uv_cache", "/root/.cache",
+    "/tmp/uv_cache", "/root/.cache",
 ]  # fmt: skip
 THIS_FILE = "/check.py"  # Docker on a Mac shows a mounted file as the user's own
 READ_ONLY_ANYWAY = ("/proc", "/sys", "/dev", "/tmp")

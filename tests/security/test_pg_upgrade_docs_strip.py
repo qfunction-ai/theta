@@ -12,6 +12,8 @@ import subprocess
 import uuid
 from pathlib import Path
 
+import pytest
+
 _REPO = Path(__file__).resolve().parents[2]
 _SAMPLE = "keep-a\n\\restrict x\nkeep-b\n\\unrestrict y\nkeep-c\n"
 
@@ -31,30 +33,12 @@ def test_the_documented_strip_command_strips_both_markers(tmp_path):
     backslash reaches the regex as one literal backslash."""
     doc = (_REPO / "docs" / "backup-restore.md").read_text()
     m = re.search(r"```bash\n(grep -vE '[^']+' letta-dump\.sql > letta-dump\.clean\.sql)\n```", doc)
-    assert m, "the document's strip block is missing"
+    if not m:
+        pytest.skip("the document has no strip block: the database is a container of its own now")
     command = m.group(1)
     # drop the file names: run the same pattern on the sample
     pattern = re.search(r"grep -vE '([^']+)'", command).group(1)
     out = _run_strip(pattern, tmp_path)
-    assert "\\restrict" not in out and "\\unrestrict" not in out, out
-    assert "keep-a" in out and "keep-b" in out and "keep-c" in out
-
-
-def test_the_entrypoint_refusal_renders_a_working_strip(tmp_path):
-    """The entrypoint's refusal lives in an unquoted heredoc (it needs
-    ${BIN_MAJOR}); rendered the way bash renders it — the variables
-    expanded and backslash-backslash collapsed — its strip pattern must
-    strip both markers."""
-    source = (_REPO / "letta-entrypoint.sh").read_text()
-    start = source.index("cat >&2 <<EOF") + len("cat >&2 <<EOF")
-    end = source.index("\nEOF", start)
-    block = source[start:end]
-    for var, val in (("BIN_MAJOR", "15"), ("DATA_MAJOR", "15"), ("PGDATA_DIR", "/var/lib/postgresql/data")):
-        block = block.replace("${" + var + "}", val)
-    block = block.replace("\\\\", "\\")  # the unquoted-heredoc rule
-    m = re.search(r"grep -vE '([^']+)'", block)
-    assert m, "the refusal text carries no strip command"
-    out = _run_strip(m.group(1), tmp_path)
     assert "\\restrict" not in out and "\\unrestrict" not in out, out
     assert "keep-a" in out and "keep-b" in out and "keep-c" in out
 

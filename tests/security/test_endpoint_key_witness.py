@@ -27,7 +27,7 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WITNESS = ROOT / "scripts/smoke/endpoint_key_witness.sh"
 SINK = ROOT / "scripts/smoke/key_sink.py"
-OVERRIDE = ROOT / "scripts/smoke/docker-compose.k8-override.yml"
+OVERRIDE = ROOT / "scripts/smoke/endpoint_key_witness.compose.yaml"
 POST = ROOT / "scripts/smoke/post_evidence.sh"
 
 STUB = """#!/bin/sh
@@ -115,16 +115,18 @@ def test_witness_has_the_eight_verdicts():
     ):
         assert label in text, label
     assert "(expected 9 PASS)" in text
-    assert "-p k8-smoke" in text and "docker-compose.k8-override.yml" in text
+    assert "-p k8-smoke" in text and "endpoint_key_witness.compose.yaml" in text
+    assert "deploy/compose.yaml" in text
 
 
 def test_override_wiring():
     text = OVERRIDE.read_text()
-    assert "OPENAI_API_KEY=${K8_SERVER_CANARY:?" in text
-    assert "OPENAI_BASE_URL=http://keysink:8080/v1" in text
-    assert "image: ${SMOKE_IMAGE:?" in text
+    assert "OPENAI_API_KEY: ${K8_SERVER_CANARY:?" in text
+    assert "THETA_IMAGE" in text, "the witness's own file names the image the product's file reads"
+    assert "OPENAI_BASE_URL: http://keysink:8080/v1" in text
+    assert "image: ${THETA_IMAGE:?" in text
     assert "./key_sink.py:/k8/key_sink.py:ro" in text
-    assert "K8_SINK_PORTS=8080,8081" in text
+    assert "K8_SINK_PORTS: \"8080,8081\"" in text
 
 
 def _free_ports(n):
@@ -250,7 +252,7 @@ case "$*" in
   *"exec -T keysink"*)
     [ -s "$STUB_SINK" ] || echo "{\"port\": 8080, \"method\": \"GET\", \"path\": \"/v1/models\", \"headers\": {\"authorization\": \"Bearer $K8_SERVER_CANARY\"}}" >> "$STUB_SINK"
     cat "$STUB_SINK" ;;
-  *"exec -T letta"*) cat >/dev/null; echo "UPDATE 1"; echo "http://keysink:8081/v1" ;;
+  *"exec -T theta-db"*) cat >/dev/null; echo "UPDATE 1"; echo "http://keysink:8081/v1" ;;
 esac
 exit 0
 """

@@ -1,6 +1,6 @@
 """Rig check 31: the tool-call policy rule in the rig.
 
-alembic/env.py printed the full database URI, password included, on every server start (startup.sh runs
+alembic/env.py printed the full database URI, password included, on every migration (the server runs
 `alembic upgrade head`), so the password reached the container log and any log collector. It now prints the
 URI with the password hidden. The repository's secret scan missed that form (`postgresql+pg8000://`); its
 database-URL pattern now takes any driver suffix and skips SQLAlchemy's redacted `***`.

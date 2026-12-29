@@ -10,7 +10,7 @@ differs from the environment key is refused; an identical one is
 accepted. The key value never reaches a log; the source does.
 
 The internal-Postgres URI reads the password from the same files in the
-same order startup.sh does (the PGDATA copy first), URL-escapes it, and
+same order the setup does (the PGDATA copy first), URL-escapes it, and
 keeps today's fallback when neither file exists. The password never
 appears in logs.
 

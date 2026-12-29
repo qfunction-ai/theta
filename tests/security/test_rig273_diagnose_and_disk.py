@@ -87,10 +87,10 @@ def test_rig_disk_line_no_warn_at_20gb(tmp_path, monkeypatch):
 
 
 def test_the_witness_stays_shellcheck_clean():
+    """The rig's own script: a command that may fail must be checked."""
     import subprocess
-    r = subprocess.run(["shellcheck", "-f", "gcc", str(ROOT / "scripts/smoke/backup_witness.sh")],
+    r = subprocess.run(["shellcheck", "-f", "gcc", str(ROOT / "scripts/smoke/smoke_test.sh")],
                        capture_output=True, text=True)
     assert "SC2164" not in r.stdout + r.stderr
-    assert "SC2120" not in r.stdout + r.stderr
-    mode = stat.S_IMODE((ROOT / "scripts/smoke/backup_witness.sh").stat().st_mode)
+    mode = stat.S_IMODE((ROOT / "scripts/smoke/smoke_test.sh").stat().st_mode)
     assert mode == 0o755

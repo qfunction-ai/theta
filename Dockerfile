@@ -203,10 +203,8 @@ RUN set -eux; \
     fi; \
     echo "every library that a program asks for is there"
 
-# The start script of the old image is not here: the containers have
-# their own command. The locks of uv are not here either: nothing can
-# write in the image.
-RUN rm -f /app/letta/server/startup.sh /app/.venv/.lock /app/uv-python/.lock
+# The locks of uv are not here: nothing can write in the image.
+RUN rm -f /app/.venv/.lock /app/uv-python/.lock
 
 # No program with setuid, setgid or capabilities: remove the bits that
 # Debian brings along. The image gives rights away in no way at all.

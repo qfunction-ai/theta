@@ -4,7 +4,7 @@
 #   Tool: pip-audit (latest at generation time), requirement mode against a pinned export.
 #   Export: uv export --format requirements-txt --frozen --no-hashes --no-dev --extra postgres
 #     --extra sqlite --extra server --extra redis (v0.16.40 C-2 final matrix, extras review
-#     2026-11-25: redis ADDED — startup.sh always sets LETTA_REDIS_HOST, silent Noop fallback
+#     2026-11-25: redis ADDED — the server always gets LETTA_REDIS_HOST, silent Noop fallback
 #     otherwise; external-tools DROPPED — exa-py is a base dep, web_search unaffected;
 #     the scan must match what the container installs).
 #   Unit: one line per advisory ID AS REPORTED BY pip-audit (GHSA or CVE or PYSEC, whatever

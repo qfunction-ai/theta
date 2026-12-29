@@ -348,7 +348,7 @@ class TestI601EnsureAgentDir:
 
         import letta.helpers.agent_files as haf
 
-        (tmp_path / "agent_files").mkdir()  # the parent exists (startup.sh creates it)
+        (tmp_path / "agent_files").mkdir()  # the parent exists (the server creates it)
         target = tmp_path / "agent_files" / "agent-new-1"
         assert not target.exists(), "precondition: no dir"
 

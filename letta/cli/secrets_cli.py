@@ -393,7 +393,7 @@ def reencrypt(
     """
     # requires a key — the same resolver the server and the deployment
     # preflight use: the environment, then LETTA_ENCRYPTION_KEY_FILE, then
-    # the managed keys/encryption_key file startup.sh writes
+    # the managed keys/encryption_key file the setup writes
     from letta.settings import settings
 
     if not settings.resolved_encryption_key()[0]:

@@ -11,7 +11,7 @@ weights pinned by revision + SHA-256 via `fetch_models.py`). The overlay
 assumes it is invoked relative to the repo root:
 
     docker compose -f scripts/smoke/docker-compose.vllm.yml ...
-    (paths inside the files reference scripts/smoke/docker-compose.smoke.yml)
+    (paths inside the files reference deploy/compose.yaml)
 
 N-1 (the OPENAI_API_KEY fallback disclosure) is fixed in .41: Theta
 reads VLLM_API_BASE + VLLM_API_KEY from the environment, so the BYOK
