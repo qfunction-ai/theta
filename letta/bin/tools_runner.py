@@ -561,7 +561,7 @@ class Server:
         for sign in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sign, self._stop)
         libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
-        for place in {settings.work, *settings.places.values()}:
+        for place in set(settings.places.values()):  # with a disk for each, the folder around them is the image's, and read-only
             os.chmod(place, 0o1733)  # each tool makes its own folder there and can't see the names of the others
         self.sweep()
         try:

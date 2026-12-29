@@ -727,6 +727,7 @@ class WithDisks(Runner):
     missing = 0
 
     def command(self):
+        self.work.chmod(0o751)
         for i in range(8 - self.missing):
             (self.work / str(TOOLS + i)).mkdir()
         return super().command()
@@ -747,6 +748,9 @@ def test_each_user_works_on_its_own_disk(make):
     assert not [p for disk in runner.work.iterdir() for p in disk.iterdir()], "nothing stays"
     assert all(p.stat().st_mode & 0o7777 == 0o1733 and p.stat().st_uid == 0 for p in runner.work.iterdir()), (
         "root's, so a tool can't close it"
+    )
+    assert runner.work.stat().st_mode & 0o7777 == 0o751, (
+        "the folder around them belongs to the image, which is read-only: a change there fails"
     )
 
 
