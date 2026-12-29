@@ -6,6 +6,7 @@ sees, which ports exist at all and whether it may run without the sandbox is dec
 for such a thing is refused by its name.
 """
 
+import ctypes
 import importlib.util
 import json
 import os
@@ -13,7 +14,8 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MAY_READ = ["/usr", "/lib", "/lib64", "/etc", "/app", "/extra-packages"]
+# Python itself needs the last one, if it was built for an old C library: without random numbers, it doesn't even start
+MAY_READ = ["/usr", "/lib", "/lib64", "/etc", "/app", "/extra-packages", "/dev/urandom"]
 MAY_EXECUTE = ["/usr/bin", "/usr/local/bin", "/lib", "/app/.venv/bin"]
 for python in {sys.prefix, sys.base_prefix} - {"/usr", "/usr/local", "/app/.venv"}:  # outside the image, for example in a test
     MAY_READ.append(python)
@@ -158,7 +160,10 @@ def environment_of(request, folder, agent_files):
 def start(config, variables, program):
     """Becomes the wrapper, which closes the sandbox and becomes the program. The variables go to the wrapper through its input, and it sets them
     only then. So a request can't reach the wrapper itself through LD_PRELOAD or the like."""
-    pipe = os.memfd_create("variables")
+    # not `os.memfd_create`: Python has it only if it was built for a new enough C library, and the one in our image wasn't
+    pipe = ctypes.CDLL(None, use_errno=True).memfd_create(b"variables", 1)  # 1: only the copy stays open
+    if pipe < 0:
+        raise OSError(ctypes.get_errno(), "no place in memory for the variables")
     with open(pipe, "wb", closefd=False) as file:
         file.write(json.dumps(variables).encode())
     os.lseek(pipe, 0, os.SEEK_SET)

@@ -107,10 +107,12 @@ can('the list of agents', lambda: os.listdir({str(files)!r}))
 can('a file beside', lambda: open({str(files / "secret.txt")!r}).read())
 can('other processes', lambda: os.listdir('/proc'))
 can('PID 1', lambda: open('/proc/1/environ').read())
+can('random numbers', lambda: open('/dev/urandom', 'rb').read(8))
+can('other devices', lambda: os.listdir('/dev'))
 """,
         agent=AGENT,
     )
-    assert {k for k, v in _tried(out).items() if v == "YES"} == {"its folder", "the modules", "its files"}, (out, err)
+    assert {k for k, v in _tried(out).items() if v == "YES"} == {"its folder", "the modules", "its files", "random numbers"}, (out, err)
 
 
 def test_without_an_agent_no_files_at_all(real, files):

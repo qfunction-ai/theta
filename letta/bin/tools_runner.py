@@ -63,6 +63,23 @@ REST_SECONDS = 0.2  # when the tool has ended, but something that it left behind
 
 PR_SET_CHILD_SUBREAPER, PR_SET_NO_NEW_PRIVS = 36, 38
 libc = ctypes.CDLL(None, use_errno=True)
+PIDFD_OPEN, CLOSE_ON_EXEC = 434, 1  # the number of the system call is the same on each kind of processor
+
+
+# `os` has these two only if Python was built for a new enough C library, and the one in our image wasn't.
+def memfd_create(name):
+    return _or_error(libc.memfd_create(name.encode(), CLOSE_ON_EXEC))
+
+
+def pidfd_open(pid):
+    return _or_error(libc.syscall(PIDFD_OPEN, pid, 0))
+
+
+def _or_error(result):
+    if result < 0:
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number))
+    return result
 
 
 def say(text):
@@ -435,7 +452,7 @@ class Tool:
     def has_started(self):
         with open(self.told) as pipe:
             self.folder, failed, _ = pipe.read().partition("/")
-        self.process = os.pidfd_open(self.pid)  # readable when the tool itself has ended
+        self.process = pidfd_open(self.pid)  # readable when the tool itself has ended
         os.set_blocking(self.stdin, False)
         return self.folder and not failed
 
@@ -529,7 +546,7 @@ class Tool:
 class Server:
     def __init__(self, settings):
         self.settings, self.keepers, self.over = settings, set(), False
-        self.places = [os.memfd_create("place") for _ in range(settings.at_once)]
+        self.places = [memfd_create("place") for _ in range(settings.at_once)]
         self.wake, self.wake_write = os.pipe()  # a signal ends the waiting
         for end in (self.wake, self.wake_write):
             os.set_blocking(end, False)
