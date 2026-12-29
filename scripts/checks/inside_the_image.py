@@ -135,6 +135,23 @@ def libraries():
     check("no library is missing", not missing, str(dict(list(missing.items())[:5])))
 
 
+def functions():
+    """Python has some functions only if it was built for a new enough C library. Each one that the code uses has to be in this Python."""
+    import fcntl
+    import re
+    import resource
+    import select
+    import signal
+    import socket
+
+    modules, missing = {m.__name__: m for m in (os, signal, socket, resource, fcntl, select)}, set()
+    for path in Path("/app/letta").rglob("*.py"):
+        for module, name in re.findall(rf"(?<![\w.])({'|'.join(modules)})\.([A-Za-z_]\w*)\(", path.read_text(errors="replace")):
+            if not hasattr(modules[module], name):
+                missing.add(f"{module}.{name} in {path}")
+    check("this Python has every function that the code uses", not missing, str(sorted(missing)[:5]))
+
+
 def run(what, *command, says="", **env):
     base = {"PATH": os.environ["PATH"], "HOME": "/tmp", "LETTA_DIR": "/tmp/letta", "LANG": "C.UTF-8"} | {
         k: v for k, v in os.environ.items() if k.startswith(("TIKTOKEN", "DATA_GYM"))
@@ -151,6 +168,10 @@ def it_works():
     """On a read-only filesystem, without a network."""
     run("theta", "theta", "--help", says="server")
     run("theta migrate", "theta", "migrate", "--help")
+    # from another folder: the commands, the server and the tools have to use the same files, and there's a folder `alembic` beside ours
+    where = "import letta, alembic, alembic.config; print(letta.__file__); from letta.cli.migrate_cli import ROOT; print((ROOT / 'alembic.ini').is_file(), alembic.config.__file__)"
+    run("one copy of the code", "python", "-I", "-c", f"import os; os.chdir('/'); {where}", says="/app/letta/__init__.py")
+    run("`theta migrate` finds its files", "python", "-I", "-c", f"import os; os.chdir('/'); {where}", says="True /app/.venv/lib")
     run("the audit log's process", "python", "-c", "import letta.database.audit_log; print('fine')", says="fine")
     a_key = {"LETTA_ENCRYPTION_KEY": "ab" * 32}  # without one, the server refuses to start, and that's right
     run("the server's code", "python", "-c", "import letta.server.rest_api.app, letta.server.server; print('fine')", says="fine", **a_key)
@@ -200,7 +221,7 @@ def compiled():
 
 
 if __name__ == "__main__":
-    for part in (users, folders, everything, programs, settings, libraries, compiled, it_works):
+    for part in (users, folders, everything, programs, settings, libraries, functions, compiled, it_works):
         part()
     print(f"{len(wrong)} wrong")
     sys.exit(bool(wrong))
