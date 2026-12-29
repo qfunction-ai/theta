@@ -8,13 +8,16 @@ def _dockerfile_text() -> str:
 
 def test_the_build_check_runs_against_a_throwaway_dir_and_removes_it():
     text = _dockerfile_text()
-    assert 'LETTA_DIR=/tmp/build-check /app/.venv/bin/python -c "import letta"' in text, (
+    assert 'LETTA_DIR=/tmp/build-check /app/.venv/bin/python -I -c "import letta' in text, (
         "the build-time import must not write the operator's default LETTA_DIR"
     )
     assert "rm -rf /tmp/build-check" in text, "the throwaway dir is removed in the same RUN"
 
 
 def test_the_build_fails_if_root_letta_exists_afterwards():
+    """The default of LETTA_DIR is the home of the user, and the image
+    runs as the server's user, whose home is not /root: nothing of the
+    build may leave a folder there."""
     text = _dockerfile_text()
     assert "test ! -e /root/.letta" in text, "the build must fail when /root/.letta exists"
 

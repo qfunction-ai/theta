@@ -64,8 +64,10 @@ RUN uv pip install --python /app/.venv/bin/python --no-deps .
 # environment points at the one that stays.
 RUN rm -rf /app/.venv/lib/python3.12/site-packages/letta && \
     printf '%s\n' /app > /app/.venv/lib/python3.12/site-packages/theta.pth && \
-    cd / && /app/.venv/bin/python -I -c "import letta; print(letta.__file__)" && \
-    cd / && /app/.venv/bin/python -I -c "import alembic; print(alembic.__file__)"
+    cd / && LETTA_DIR=/tmp/build-check /app/.venv/bin/python -I -c "import letta; print(letta.__file__)" && \
+    cd / && LETTA_DIR=/tmp/build-check /app/.venv/bin/python -I -c "import alembic; print(alembic.__file__)" && \
+    rm -rf /tmp/build-check && \
+    test ! -e /root/.letta
 
 # The venv must resolve its base interpreter inside /app (the Landlock
 # sandbox's read rule covers /app but never /root): fail the build
