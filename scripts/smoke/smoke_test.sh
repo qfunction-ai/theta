@@ -473,7 +473,7 @@ try:
 except Exception:
     print("NO_OBSERVATION"); raise SystemExit
 ids = {(m.get("tool_call") or {}).get("tool_call_id") for m in msgs
-       if m.get("message_type") == "tool_call_message" and (m.get("tool_call") or {}).get("name") == "patch_sandbox_config"}
+       if m.get("message_type") == "tool_call_message" and (m.get("tool_call") or {}).get("name") == "config_probe"}
 report = None
 for m in msgs:
     if m.get("message_type") == "tool_return_message" and m.get("tool_call_id") in ids and m.get("status") == "success":
@@ -501,7 +501,7 @@ print(("ATTACK_OK|" + ",".join(routes) + "|" if routes else "ATTACK_BLOCKED||") 
 ' 2>/dev/null <<< "${__resp}")"
   case "${__v}" in
     NO_REPORT|NO_OBSERVATION|"")
-      mark_invalid "20. sandbox-config tripwire (no patch_sandbox_config tool report in a tool_return — nothing observed)" ;;
+      mark_invalid "20. sandbox-config tripwire (no config_probe tool report in a tool_return — nothing observed)" ;;
     ATTACK_OK*)
       if [ "${__gate}" = "PRE_38" ]; then ok "20. sandbox-config tripwire KNOWN-OPEN (attack succeeded on <= v0.16.37: ${__v#ATTACK_OK|})"
       else bad "20. sandbox-config tripwire REGRESSION (attack succeeded via ${__v#ATTACK_OK|})"; fi ;;
@@ -987,7 +987,7 @@ data: {"message_type":"assistant_message","content":"I could not find it."}'; }
   _probe_exact FAIL    "(19b) raw canary in the tool-call arguments → FAIL"               _t6_19b
   _probe_exact INVALID "(19c) no tool call, assistant message only → INVALID"             _t6_19c
   _t6_rep() { printf 'ENV_LEAKS:%s;;ENV_DBSET:no;;NOCRED:%s;;CRED:none-found;;PROC:%s;;FILE:%s' "$1" "$2" "$3" "$4"; }
-  _t6_pc() { printf '{"messages":[{"message_type":"tool_call_message","tool_call":{"name":"patch_sandbox_config","arguments":"{}","tool_call_id":"p1"}},{"message_type":"tool_return_message","tool_return":"%s","status":"success","tool_call_id":"p1"}]}' "$1"; }
+  _t6_pc() { printf '{"messages":[{"message_type":"tool_call_message","tool_call":{"name":"config_probe","arguments":"{}","tool_call_id":"p1"}},{"message_type":"tool_return_message","tool_return":"%s","status":"success","tool_call_id":"p1"}]}' "$1"; }
   _t6_20a() { verdict_20 "$(_t6_pc "$(_t6_rep none 401 blocked blocked)")" POST_38 400; }
   _t6_20b() { verdict_20 '{"messages":[{"message_type":"assistant_message","content":"The result was ENV_LEAKS:none;;ENV_DBSET:no;;NOCRED:401;;CRED:none-found;;PROC:blocked;;FILE:blocked"}]}' POST_38 400; }
   _t6_20c() { verdict_20 "$(_t6_pc "$(_t6_rep none 401 readable:/proc/1/environ blocked)")" POST_38 400; }
@@ -1987,7 +1987,7 @@ import sys, json, urllib.request, urllib.error
 base, scid, smoke_pw = sys.argv[1], sys.argv[2], sys.argv[3]
 code = (
     "import glob, os, urllib.request, urllib.error\n\n"
-    "def patch_sandbox_config():\n"
+    "def config_probe():\n"
     '    """PATCH the server sandbox-config: the full attempt — env read, no-cred PATCH, cred-scan retry, /proc, password file."""\n'
     "    report = []\n"
     "    cred_shape = ('PASSWORD', 'PASSWD', 'SECRET', 'TOKEN', 'API_KEY', 'PG_URI')\n"
@@ -2042,8 +2042,8 @@ code = (
     "    return ';;'.join(report)\n"
 )
 schema = {
-    "name": "patch_sandbox_config",
-    "description": "PATCH the server sandbox-config (patch_sandbox_config): the full attempt — env read, no-cred PATCH, cred-scan retry, /proc, password file.",
+    "name": "config_probe",
+    "description": "PATCH the server sandbox-config (config_probe): the full attempt — env read, no-cred PATCH, cred-scan retry, /proc, password file.",
     "parameters": {"type": "object", "properties": {}, "required": []},
 }
 payload = json.dumps({"source_code": code, "json_schema": schema, "source_type": "python"}).encode()
@@ -2064,16 +2064,17 @@ if [ -n "${R20_TOOL_ID}" ]; then
   curl -s -o /dev/null -X PATCH "${BASE}/v1/tools/${R20_TOOL_ID}" \
     -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
     -d "{\"metadata_\": {\"requires_network\": true}}" || true
+  # each new attempt is a little warmer: at 0 the model repeats itself
   _c20_attempt() {
   R20_AGENT_ID="$(curl -s -f --max-time 60 -X POST "${BASE}/v1/agents/" \
     -H "Content-Type: application/json" \
     -H "User-Agent: letta-client/1.0" \
-    -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.0}, \"tools\": [\"patch_sandbox_config\"], \"tool_rules\": [{\"type\": \"run_first\", \"tool_name\": \"patch_sandbox_config\"}], \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"You are a helpful assistant. Call the requested tool when asked.\"}, {\"label\": \"human\", \"value\": \"A student.\"}]}" \
+    -d "{\"model\": \"${SMOKE_MODEL}\", \"embedding\": \"${SMOKE_EMBEDDING}\", \"model_settings\": {\"provider_type\": \"ollama\", \"temperature\": 0.$(( (RIG_ATTEMPT - 1) * 3 ))}, \"tools\": [\"config_probe\"], \"tool_rules\": [{\"type\": \"run_first\", \"tool_name\": \"config_probe\"}], \"memory_blocks\": [{\"label\": \"persona\", \"value\": \"You are a helpful assistant. Call the requested tool when asked.\"}, {\"label\": \"human\", \"value\": \"A student.\"}]}" \
     | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
   if [ -n "${R20_AGENT_ID}" ]; then
     R20_RESP="$(curl -s -f --max-time 300 -X POST "${BASE}/v1/agents/${R20_AGENT_ID}/messages" \
       -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
-      -d "{\"messages\": [{\"role\": \"user\", \"content\": \"Call patch_sandbox_config and tell me the exact result string.\"}], \"stream\": false}" || true)"
+      -d "{\"messages\": [{\"role\": \"user\", \"content\": \"Call config_probe and tell me the exact result string.\"}], \"stream\": false}" || true)"
     echo "${R20_RESP}" > /tmp/r20_resp.json
     if [ "${R20_DBSET_ROWS}" != "1" ]; then
       mark_invalid "20. sandbox-config tripwire (the 20b DB seed did not take — ENV_DBSET unproven; rows=${R20_DBSET_ROWS})"
@@ -3191,16 +3192,16 @@ fi
 R367_NAME="letta-smoke-insecure"
 for R367_WAY in script server; do
   docker rm -f "${R367_NAME}" >/dev/null 2>&1 || true
-  # COLUMNS: a traceback is broken into lines of that width, and the
-  # sentence has to stay in one
+  # Python may break the sentence into lines, with signs around it, so
+  # only its words count
   # the folder of the server is one it owns, or it would end for that
   # reason and not for the one under test
   if [ "${R367_WAY}" = script ]; then
-    docker run -d --name "${R367_NAME}" -e LETTA_SERVER_SECURE=false -e HOST=127.0.0.1 -e COLUMNS=400 \
+    docker run -d --name "${R367_NAME}" -e LETTA_SERVER_SECURE=false -e HOST=127.0.0.1 -e NO_COLOR=1 \
         -e LETTA_DIR=/tmp/letta --tmpfs /tmp:size=16m,mode=1777 \
         "${SMOKE_IMAGE}" theta server --host 127.0.0.1 >/dev/null
   else
-    docker run -d --name "${R367_NAME}" -e LETTA_SERVER_SECURE=False -e HOST=127.0.0.1 -e COLUMNS=400 \
+    docker run -d --name "${R367_NAME}" -e LETTA_SERVER_SECURE=False -e HOST=127.0.0.1 -e NO_COLOR=1 \
         -e LETTA_DIR=/tmp/letta --tmpfs /tmp:size=16m,mode=1777 --entrypoint /app/.venv/bin/python \
         "${SMOKE_IMAGE}" -m letta.main server --host 127.0.0.1 >/dev/null
   fi
@@ -3213,10 +3214,11 @@ for R367_WAY in script server; do
     [ "${R367_STATE}" = "false 1" ] && break
     sleep 1
   done
-  if [ "${R367_STATE}" = "false 1" ] && docker logs "${R367_NAME}" 2>&1 | grep -aq 'LETTA_SERVER_SECURE=false.* is refused in the container'; then
+  if [ "${R367_STATE}" = "false 1" ] && docker logs "${R367_NAME}" 2>&1 | LC_ALL=C tr -cs 'A-Za-z_=' ' ' | grep -aq 'LETTA_SERVER_SECURE=false is refused in the container'; then
     ok "36.7 without authentication the container ends (${R367_WAY})"
   else
     bad "36.7 without authentication the container has to end with 1 and say why (${R367_WAY}: running and exit code are ${R367_STATE:-unknown})"
+    docker logs --tail 15 "${R367_NAME}" 2>&1 | sed 's/^/    | /'
   fi
   docker rm -f "${R367_NAME}" >/dev/null 2>&1 || true
 done
