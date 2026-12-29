@@ -24,6 +24,7 @@ from tests.security.test_audit_database import AUDIT_PASSWORD, db  # noqa: F401
 @pytest.fixture
 def uri(db):  # noqa: F811
     p = _pg_parts()
+    db.owner(f"ALTER ROLE \"{db.audit}\" SET timezone = 'Asia/Tokyo'")  # the lines are in UTC all the same
     return f"postgresql://{db.audit}:{AUDIT_PASSWORD}@{p['host']}:{p['port']}/{db.name}"
 
 
@@ -178,6 +179,58 @@ def test_many_events(db, audit, out):  # noqa: F811
     assert [x["number"] for x in out.lines()] == list(range(1, 3501))
 
 
+@pytest.mark.parametrize("name", ["Zoë Müller", "山田太郎", "Иван", "a\tb"])
+def test_a_name_arrives_as_it_is(db, audit, out, name):  # noqa: F811
+    """The line is ASCII, and the name in it is still the name. Else nobody can say who it was."""
+    db.event(principal_id=name, idp_subject=name, actor_id=name)
+    audit.number()
+    audit.copy()
+    (line,) = out.lines()
+    assert (line["principal_id"], line["idp_subject"], line["actor_id"]) == (name, name, name)
+    assert line.get("agent_id") is None and line.get("run_id") is None, "nothing isn't an empty name"
+
+
+def test_data_that_is_nested_deeply_stops_nothing(db, audit, out):  # noqa: F811
+    db.owner("SET max_stack_depth = '7MB'")
+    db.event(event_data="[" * 5_000 + "]" * 5_000)
+    events(db, 1)
+    audit.number()
+    audit.copy()
+    assert [x["number"] for x in out.lines()] == [1, 2] and all(len(x) <= 12_288 for x in out)
+
+
+def test_one_copy_leaves_nothing(db, audit, out):  # noqa: F811
+    """After a long pause there can be many. They don't wait for the next rounds."""
+    db.as_server(
+        "INSERT INTO audit.security_events (id, event_type, event_data, scope) SELECT 'e' || i, 'test_event', json_build_object('i', i), 'deployment' FROM generate_series(1, 2100) i"
+    )
+    audit.number()
+    audit.copy()
+    assert [x["number"] for x in out.lines()] == list(range(1, 2101))
+
+
+def test_a_file_that_cannot_be_written_repeats_nothing_for_ever(db, audit, out, tmp_path):  # noqa: F811
+    """A full volume. The process still knows how far it got, and goes on."""
+    (tmp_path / "copied.json").unlink(missing_ok=True)
+    (tmp_path / "copied.json").mkdir()
+    (tmp_path / "copied.json" / "x").touch()
+    events(db, 1, 2, 3)
+    audit.number()
+    for _ in range(5):
+        try:
+            audit.copy()
+        except OSError:
+            pass
+    assert out.tests() == [1, 2, 3]
+
+
+def test_start_begins_no_thread(db, uri, tmp_path, out):  # noqa: F811
+    """The threads belong to the process. Whoever makes an `AuditLog` calls its parts himself."""
+    before = threading.active_count()
+    AuditLog(uri, tmp_path, out.append).start()
+    assert threading.active_count() == before
+
+
 # --- a restored backup -------------------------------------------------------------------------------------------------------------------------------------
 
 
@@ -235,6 +288,36 @@ def test_a_restored_database_that_has_gone_on(db, uri, audit, out, tmp_path):  #
     second.number()
     second.copy()
     assert len(kinds(db, "audit_restored")) == 1 and set(out.tests()) == {1, 2, 3, 4, 5, 6}
+
+
+def test_a_stop_between_the_numbers_and_the_file(db, uri, audit, out, tmp_path):  # noqa: F811
+    """The process ended after the database had the numbers and before the file was written. That's no backup."""
+    events(db, 1, 2)
+    audit.number()
+    audit.copy()
+    events(db, 3, 4)
+    db.number()
+    second = AuditLog(uri, tmp_path, out.append)
+    second.start()
+    second.number()
+    second.copy()
+    assert kinds(db, "audit_restored") == [] and out.tests() == [1, 2, 3, 4]
+
+
+def test_a_new_volume_after_a_restore(db, uri, audit, out, tmp_path):  # noqa: F811
+    """The older events have the older name of the log. They're copied again, too."""
+    events(db, 1, 2, 3)
+    audit.number()
+    _back_to(db, 2)
+    events(db, 4)
+    audit.number()
+    assert len(kinds(db, "audit_restored")) == 1
+    (tmp_path / "new").mkdir()
+    again = Out()
+    second = AuditLog(uri, tmp_path / "new", again.append)
+    second.start()
+    second.copy()
+    assert again.tests() == [1, 2, 4] and len(again) == 4
 
 
 def test_a_new_volume(db, uri, audit, out, tmp_path):  # noqa: F811
@@ -298,17 +381,27 @@ def test_after_a_deletion_nothing_is_missing(db, audit):  # noqa: F811
     assert db.numbers()[0] == 4 and audit.check(everything=True) == [] and kinds(db, "audit_gap") == []
 
 
-@pytest.mark.parametrize(
-    ("change", "what", "number"),
-    [
-        ("DELETE FROM audit.security_events WHERE number = 3", "missing", 3),
-        ("DELETE FROM audit.security_events WHERE number <= 2", "missing", 1),
-        ("DELETE FROM audit.security_events WHERE number >= 4", "missing", 4),
-        ("DELETE FROM audit.security_events", "missing", 1),
-        ("UPDATE audit.security_events SET event_data = '{}' WHERE number = 2", "changed", 2),
-        ("UPDATE audit.security_events SET actor_id = 'somebody' WHERE number = 5", "changed", 5),
-    ],
-)
+CHANGES = [
+    ("DELETE FROM audit.security_events WHERE number = 3", "missing", 3),
+    ("DELETE FROM audit.security_events WHERE number <= 2", "missing", 1),
+    ("DELETE FROM audit.security_events WHERE number >= 4", "missing", 4),
+    ("DELETE FROM audit.security_events", "missing", 1),
+    ("UPDATE audit.security_events SET event_data = '{}' WHERE number = 2", "changed", 2),
+    ("UPDATE audit.security_events SET actor_id = 'somebody' WHERE number = 5", "changed", 5),
+]
+
+
+@pytest.mark.parametrize(("change", "what", "number"), CHANGES)
+def test_the_ordinary_check_finds_it_too(db, audit, change, what, number):  # noqa: F811
+    """`check()` without a word is what the process does each hour."""
+    events(db, 1, 2, 3, 4, 5)
+    audit.number()
+    db.owner(change)
+    assert (what, number) in [tuple(x) for x in audit.check()]
+    assert kinds(db, "audit_gap")
+
+
+@pytest.mark.parametrize(("change", "what", "number"), CHANGES)
 def test_a_missing_or_changed_event_is_reported_once(db, uri, audit, tmp_path, change, what, number):  # noqa: F811
     """Only the owner of the database could do that."""
     events(db, 1, 2, 3, 4, 5)
@@ -342,7 +435,7 @@ def test_an_event_that_got_no_number(db, audit):  # noqa: F811
 
 
 class Process:
-    def __init__(self, uri, tmp_path, stdout=None):
+    def __init__(self, uri, tmp_path, stdout=None, every="0.2"):
         folder, secret = tmp_path / "volume", tmp_path / "password"
         folder.mkdir(exist_ok=True)
         at = urlparse(uri)
@@ -356,7 +449,7 @@ class Process:
             "LETTA_PG_DB": at.path[1:],
             "LETTA_PG_PASSWORD_FILE": str(secret),
             "THETA_AUDIT_FOLDER": str(folder),
-            "THETA_AUDIT_EVERY": "0.2",
+            "THETA_AUDIT_EVERY": every,
         }
         self.out, self.err = tmp_path / "out", tmp_path / "err"
         self.p = subprocess.Popen(
@@ -406,6 +499,25 @@ def test_the_process(db, process):  # noqa: F811
     assert p.until(lambda: len(p.lines()) == 2)
     code, seconds = p.end()
     assert code == 0 and seconds < 5 and AUDIT_PASSWORD not in p.err.read_text() + p.out.read_text()
+
+
+def test_the_process_checks_when_it_starts(db, audit, process):  # noqa: F811
+    """Not only after an hour: a server that starts again each night would never check anything."""
+    events(db, 1, 2, 3, 4)
+    audit.number()
+    db.owner("DELETE FROM audit.security_events WHERE number = 2")
+    p = process()
+    assert p.until(lambda: kinds(db, "audit_gap"), 20)
+    assert kinds(db, "audit_gap")[0] == {"what": "missing", "number": 2}
+
+
+@pytest.mark.parametrize("every", ["nan", "inf", "-1", "0", "often"])
+def test_an_odd_pause_stops_nothing(db, process, every):  # noqa: F811
+    p = process(every=every)
+    events(db, 1)
+    assert p.until(lambda: len(p.lines()) == 1)
+    events(db, 2)
+    assert p.until(lambda: len(p.lines()) == 2)
 
 
 def test_the_process_waits_for_the_database_and_outlives_a_restart(db, uri, process):  # noqa: F811
