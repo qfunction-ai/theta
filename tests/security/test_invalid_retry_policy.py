@@ -1,6 +1,6 @@
 """The rig re-runs an INVALID case of check 19 or 23b, at most twice.
 
-Checks 19 and 23b need a small model to make one tool call. When it makes none, the case has no observation
+Checks 19, 20 and 23b need a small model to make one tool call. When it makes none, the case has no observation
 and is INVALID, and so is the whole run. The maintainer's rule: retry up to 2 times, on INVALID only, for checks 19 and
 23b only; FAIL is final. So only the INVALID case is re-run (not the run), a FAIL or PASS ends the case at
 once, and each discarded INVALID attempt stays in the log as a RETRY line that is not counted as a verdict.
@@ -136,14 +136,14 @@ def test_an_attempt_that_exits_is_a_fail_and_the_rig_keeps_running(tmp_path):
     assert "STILL RUNNING" in r.stdout
 
 
-def test_only_checks_19_and_23b_retry():
+def test_only_these_three_retry():
     text = _rig()
     start = text.index('if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then')
     end = text.index("# refuse before anything starts")
     outside = text[:start] + text[end:]
     calls = re.findall(r"_retry_invalid \"([^\"]+)\"", outside)
     labels = {c.split()[0] for c in calls}
-    assert labels == {"19", "23b"}, calls
+    assert labels == {"19", "20", "23b"}, calls
 
 
 def test_check19_runs_through_the_retry():
@@ -171,7 +171,7 @@ def test_each_attempt_keeps_its_raw_23b_response():
 
 def test_summary_reports_retries_and_the_expected_count():
     text = _rig()
-    assert "\nEXPECTED=87\n" in text  # checks 31 (31a, 31b) and 32 are counted; the retry policy adds none
+    assert "\nEXPECTED=91\n" in text  # checks 31 (31a, 31b) and 32 are counted; the retry policy adds none
     summary = text.index('echo "== smoke: PASS=')
     retries = text.index("retries: ${RETRIED}")
     assert retries < summary

@@ -414,7 +414,7 @@ def test_the_smoke_counts_the_embedding_round_trip():
     import pathlib
 
     rig = (pathlib.Path(__file__).resolve().parents[2] / "scripts" / "smoke" / "smoke_test.sh").read_text()
-    assert rig.count("EXPECTED=87") == 1, "the smoke count: 86 + check 38"
+    assert rig.count("EXPECTED=91") == 1, "the smoke count: 86 + check 38"
     assert rig.count("EXPECTED=86") == 0
     assert 'ZEBRA-HARBOR-37' in rig
     # check 38 runs on the deny stack (docker exec D_KEY+D_ASSERT),

@@ -33,6 +33,7 @@ import struct
 import sys
 import tempfile
 import time
+import types
 from collections import namedtuple
 
 REQUEST, ANSWER, FILE = struct.Struct(">4sBIIIII"), struct.Struct(">4sBiIII"), struct.Struct(">BHI")
@@ -649,8 +650,24 @@ class Server:
             os._exit(code)
 
 
+def what_the_kernel_enforces(pipe):
+    """The line that the server writes when it runs tools itself. Its modules are loaded without the rest of Theta, in a process that ends."""
+    top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for name, folder in (("letta", ""), ("letta.services", "services"), ("letta.services.tool_sandbox", "services/tool_sandbox")):
+        sys.modules[name] = package = types.ModuleType(name)
+        package.__path__ = [os.path.join(top, folder)]
+    from letta.services.tool_sandbox._landlock_detect import detect_sandbox_health
+    from letta.services.tool_sandbox.sandbox_report import report_line
+
+    health = detect_sandbox_health()
+    pipe.write(report_line("landlock", health["landlock_abi"] or 0, health["landlock_net_rules_enforced"], os.environ).encode())
+
+
 def main():
-    Server(Settings(os.environ)).run()
+    settings = Settings(os.environ)
+    line = as_the_tool(settings.users[0], "/", what_the_kernel_enforces)
+    say((line or b"Tool sandbox: it could not be found out what this kernel enforces.").decode())
+    Server(settings).run()
 
 
 if __name__ == "__main__":

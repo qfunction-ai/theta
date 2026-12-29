@@ -149,10 +149,11 @@ def test_wrapper_refuses_a_reserved_port(monkeypatch, capsys):
 
 def test_rig_probes_hostname_resolution():
     rig = (ROOT / "scripts/smoke/smoke_test.sh").read_text()
-    assert 'socket.getaddrinfo("letta", 8283, type=socket.SOCK_STREAM)' in rig
+    for name in ("theta-tools", "theta-server"):  # each container knows its own name
+        assert f'socket.getaddrinfo("{name}", 8283, type=socket.SOCK_STREAM)' in rig
     assert 'results["27.5-dns"] = "RESOLVED"' in rig and 'out["dns"] = "RESOLVED"' in rig
     assert 'verdict_check27_dns "${R27_REPORT}" "${PC_RAW}"' in rig
-    assert "\nEXPECTED=87\n" in rig  # 82 + 27.0-neg and the grant (the no-grant refusal with its audit trace)
+    assert "\nEXPECTED=91\n" in rig  # 82 + 27.0-neg and the grant (the no-grant refusal with its audit trace)
     # the grants design: the negative run precedes the grant, and the grant
     # rides the admin network-grant route; the refusal's audit event is the
     # negative's trace (the wording travels through the LLM relay, so the

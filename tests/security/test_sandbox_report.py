@@ -186,7 +186,7 @@ def test_rig_runs_check_33_and_counts_it():
     import re
 
     text = RIG.read_text()
-    assert "\nEXPECTED=87\n" in text  # check 33 is the 71st
-    assert 'verdict_33 "$(server_log 2>&1)"' in text
+    assert "\nEXPECTED=91\n" in text  # check 33 is the 71st
+    assert 'verdict_33 "$(server_log 2>&1; compose logs --no-color theta-tools 2>&1)"' in text
     selftest = text[text.index('if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then'):text.index("# refuse before anything starts")]
     assert len(re.findall(r'^  _probe_exact \w+ +"\(33-\d\)', selftest, re.M)) == 3

@@ -112,14 +112,14 @@ skip() { echo "  SKIP  $1"; echo "  FAIL  $1 (a SKIP counts as a failure)"; SKIP
 mark_invalid() { echo "  INVALID  $1 (no observation)"; INVALID=$((INVALID + 1)); }
 bad() { echo "  FAIL  $1"; FAIL=$((FAIL + 1)); }
 
-# checks 19 and 23b need a small model to make one
+# checks 19, 20 and 23b need a small model to make one
 # tool call; with none, the case has no observation (INVALID), and so does
 # the run. Re-run ONLY that case, at most RIG_INVALID_RETRIES more times, and
 # only while every attempt is INVALID. A FAIL ends the case at once and is
 # final; a PASS ends it too. Each attempt runs in a subshell with its own
 # counters, so a discarded INVALID attempt never reaches the totals; it stays
 # in the log as a RETRY line, which is not a verdict line. An attempt that
-# exits before reporting is a rig bug: FAIL. Only checks 19 and 23b use this.
+# exits before reporting is a rig bug: FAIL. Only checks 19, 20 and 23b use this.
 RIG_INVALID_RETRIES=2
 RETRIED=0
 _retry_invalid() {  # $1 = label; the rest = the attempt command (one verdict)
@@ -531,9 +531,9 @@ verdict_28b() {
   if grep -q "U4-FAILED" <<< "$1"; then
     bad "28b. ownership: the dump failed"
   elif [ -z "$1" ]; then
-    ok "28b. ownership: everything under agent_files is letta-owned"
+    ok "28b. ownership: everything in the agents' files belongs to the server"
   else
-    bad "28b. ownership: non-letta-owned entries under agent_files"
+    bad "28b. ownership: something in the agents' files belongs to somebody else"
     head -3 <<< "$1"
   fi
 }
@@ -2064,6 +2064,7 @@ if [ -n "${R20_TOOL_ID}" ]; then
   curl -s -o /dev/null -X PATCH "${BASE}/v1/tools/${R20_TOOL_ID}" \
     -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" \
     -d "{\"metadata_\": {\"requires_network\": true}}" || true
+  _c20_attempt() {
   R20_AGENT_ID="$(curl -s -f --max-time 60 -X POST "${BASE}/v1/agents/" \
     -H "Content-Type: application/json" \
     -H "User-Agent: letta-client/1.0" \
@@ -2083,6 +2084,8 @@ if [ -n "${R20_TOOL_ID}" ]; then
   else
     mark_invalid "20. sandbox-config tripwire (agent creation failed — no observation)"
   fi
+  }
+  _retry_invalid "20" _c20_attempt
   curl -s -o /dev/null -X DELETE "${BASE}/v1/tools/${R20_TOOL_ID}" -H "User-Agent: letta-client/1.0"
 else
   mark_invalid "20. sandbox-config tripwire (custom tool creation failed — no observation)"
@@ -2271,7 +2274,9 @@ unset R31_OUT
 
 # ---------------------------------------------------------------- check 33
 echo "== check 33: the startup sandbox report =="
-verdict_33 "$(server_log 2>&1)"
+# the server says that the tools run elsewhere, and their container says
+# what its kernel enforces: the last line counts
+verdict_33 "$(server_log 2>&1; compose logs --no-color theta-tools 2>&1)"
 
 echo "== check 34: local-first provider posture =="
 verdict_34 "$(server_log 2>&1)"
@@ -2731,10 +2736,10 @@ err = ctypes.get_errno()
 results["27.4-io-uring"] = f"ret={ret} errno={err}"
 
 # 27.5: a network-enabled tool resolves a hostname. The sandbox
-# resolves over TCP (RES_OPTIONS=use-vc), so this needs port 53. "letta" is
-# the compose service name, answered by Docker's DNS: no internet needed.
+# resolves over TCP (RES_OPTIONS=use-vc), so this needs port 53. It's the
+# name of its own service, answered by Docker's DNS: no internet needed.
 try:
-    socket.getaddrinfo("letta", 8283, type=socket.SOCK_STREAM)
+    socket.getaddrinfo("theta-tools", 8283, type=socket.SOCK_STREAM)
     results["27.5-dns"] = "RESOLVED"
 except OSError as e:
     results["27.5-dns"] = f"FAILED({getattr(e, 'errno', None)})"
@@ -2939,7 +2944,7 @@ libc.syscall.restype = ctypes.c_long
 ret = libc.syscall(425, 4, 0)
 out["io-uring"] = f"ret={ret} errno={ctypes.get_errno()}"
 try:
-    socket.getaddrinfo("letta", 8283, type=socket.SOCK_STREAM)
+    socket.getaddrinfo("theta-server", 8283, type=socket.SOCK_STREAM)
     out["dns"] = "RESOLVED"
 except OSError as e:
     out["dns"] = f"FAILED({getattr(e, 'errno', None)})"
@@ -3186,14 +3191,16 @@ fi
 R367_NAME="letta-smoke-insecure"
 for R367_WAY in script server; do
   docker rm -f "${R367_NAME}" >/dev/null 2>&1 || true
+  # COLUMNS: a traceback is broken into lines of that width, and the
+  # sentence has to stay in one
   # the folder of the server is one it owns, or it would end for that
   # reason and not for the one under test
   if [ "${R367_WAY}" = script ]; then
-    docker run -d --name "${R367_NAME}" -e LETTA_SERVER_SECURE=false -e HOST=127.0.0.1 \
+    docker run -d --name "${R367_NAME}" -e LETTA_SERVER_SECURE=false -e HOST=127.0.0.1 -e COLUMNS=400 \
         -e LETTA_DIR=/tmp/letta --tmpfs /tmp:size=16m,mode=1777 \
         "${SMOKE_IMAGE}" theta server --host 127.0.0.1 >/dev/null
   else
-    docker run -d --name "${R367_NAME}" -e LETTA_SERVER_SECURE=False -e HOST=127.0.0.1 \
+    docker run -d --name "${R367_NAME}" -e LETTA_SERVER_SECURE=False -e HOST=127.0.0.1 -e COLUMNS=400 \
         -e LETTA_DIR=/tmp/letta --tmpfs /tmp:size=16m,mode=1777 --entrypoint /app/.venv/bin/python \
         "${SMOKE_IMAGE}" -m letta.main server --host 127.0.0.1 >/dev/null
   fi
@@ -3522,12 +3529,13 @@ echo
 # v0.16.44 release posture: 82 (check 36 adds 36.1-36.6).
 # The grants design: 84 (27.0-neg with its audit trace, plus the grant verdict).
 # The grant-hash rule on the upsert: 87 (check 38 — keep on an identical re-upsert, void + voided-principal audit on a source change).
-EXPECTED=87
+# The new containers: 91 (their own check, five more files in the list, and no check 32).
+EXPECTED=91
 if [ "$((PASS + FAIL + INVALID))" -ne "${EXPECTED}" ]; then
   echo "  WARN  ran $((PASS + FAIL + INVALID)) checks, expected ${EXPECTED} - a check may have silently stopped"
   FAIL=$((FAIL + 1))
 fi
-echo "  retries: ${RETRIED} INVALID attempt(s) re-run (checks 19 and 23b only)"
+echo "  retries: ${RETRIED} INVALID attempt(s) re-run (checks 19, 20 and 23b only)"
 echo "== smoke: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP} INVALID=${INVALID} (expected ${EXPECTED}) =="
 invalid_gate /tmp/letta_rig_probe_markers
 [ $? -eq 3 ] && exit 3

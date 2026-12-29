@@ -350,3 +350,10 @@ def test_the_log_stays_empty(real):
     real.tool("raise SystemExit('SECRET')  # SECRET", env={"A": "SECRET"})
     real.ask('{"script": 1, "SECRET": 1}')
     assert "SECRET" not in real.text()
+
+
+def test_the_log_says_what_the_kernel_enforces(real):
+    """The server can't know: another kernel may run this container. So the server's own line sends the operator here."""
+    line = real.text().splitlines()[0]
+    assert line.startswith("Tool sandbox: executor landlock, Landlock ABI ") and "Tools: run sandboxed." in line
+    assert "TCP connect to ports 53, 443, 18555 only" in line
