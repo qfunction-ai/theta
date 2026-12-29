@@ -1149,6 +1149,8 @@ def create_application() -> "FastAPI":
     if secure:
         if os.getenv("LETTA_SERVER_PASSWORD"):
             print("▶ Secure mode ON (password from LETTA_SERVER_PASSWORD).")
+        elif os.getenv("LETTA_SERVER_PASSWORD_FILE"):
+            print("▶ Secure mode ON (password from the file in LETTA_SERVER_PASSWORD_FILE).")
         else:
             # v0.16.40: single writer — server_credentials owns the file
             # (0600 atomic create, read-side tighten). This block only reports.

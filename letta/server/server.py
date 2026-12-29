@@ -157,9 +157,10 @@ class SyncServer(object):
         config = LettaConfig.load()
         if settings.database_engine is DatabaseChoice.POSTGRES:
             config.recall_storage_type = "postgres"
-            config.recall_storage_uri = settings.letta_pg_uri_no_default
+            # not the address: it has the password, and nobody reads it from this file
+            config.recall_storage_uri = None
             config.archival_storage_type = "postgres"
-            config.archival_storage_uri = settings.letta_pg_uri_no_default
+            config.archival_storage_uri = None
         config.save()
         self.config = config
 

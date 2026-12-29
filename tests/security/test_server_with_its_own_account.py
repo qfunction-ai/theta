@@ -185,3 +185,24 @@ def test_the_server_deletes_no_events_on_postgres(db, tmp_path, what):  # noqa: 
     ran = subprocess.run([sys.executable, "-c", program], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=120)
     assert ran.returncode == 0 and "failed" not in ran.stdout + ran.stderr, ran.stderr[-2000:]
     assert db.owner("SELECT count(*) FROM audit.security_events WHERE event_type = 'test_event'") == [(1,)]
+
+
+def test_no_password_that_it_was_given_is_in_its_folder(db, tmp_path):  # noqa: F811
+    """The folder goes into the backup of the data, and the keys and passwords into another one."""
+    word, folder = "from-a-file-" + "q" * 30, tmp_path / "letta"
+    (tmp_path / "admin").write_text(word)
+    # an earlier version left the address in this file
+    folder.mkdir()
+    address = "".join(["postgresql", "://a:", SERVER_PASSWORD, "@b/c"])
+    (folder / "config").write_text(f"[recall_storage]\ntype = postgres\nuri = {address}\n")
+    given = {"LETTA_SERVER_PASSWORD": "", "LETTA_SERVER_PASSWORD_FILE": str(tmp_path / "admin")}
+    server = Server(db, tmp_path, db.server, SERVER_PASSWORD, **given)
+    try:
+        assert server.ask("GET", "/v1/agents/", password=word)[0] == 200
+    finally:
+        server.stop()
+    said = (tmp_path / "server.log").read_text()
+    assert "generated password" not in said and word not in said
+    for path in folder.rglob("*"):
+        content = path.read_bytes() if path.is_file() else b""
+        assert not [w for w in (word, SERVER_PASSWORD, "e" * 64) if w.encode() in content], path
