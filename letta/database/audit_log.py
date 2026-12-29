@@ -42,6 +42,8 @@ THE_DAY = 24 * 3600
 THE_WAITING = 300
 # The events are read in pieces of this many, by number.
 THE_PIECE = 1000
+# With their data, only this many at a time: one event can have 64 KB, and four times that in memory.
+THE_LINES = 20
 
 THE_NAMES = (
     "number log hash previous_hash id event_type writer scope organization_id agent_id step_id run_id actor_id"
@@ -374,7 +376,7 @@ class AuditLog:
                 bound = 0
             while True:
                 rows = self._run(
-                    f"SELECT {THE_COLUMNS} FROM audit.security_events WHERE number > %s ORDER BY number LIMIT {THE_PIECE}",
+                    f"SELECT {THE_COLUMNS} FROM audit.security_events WHERE number > %s ORDER BY number LIMIT {THE_LINES}",
                     bound,
                 )
                 if not rows:
@@ -460,7 +462,7 @@ class AuditLog:
         return bool(rows)
 
     def _report_gaps(self, found):
-        """Each finding once, as an event of its own.
+        """Each finding once, as an event of its own, and one that waits once a day.
 
         What has been reported is in the database, in the events of the
         kind `audit_gap`: the folder holds only the two files.
@@ -473,12 +475,14 @@ class AuditLog:
                 gap = json.loads(data)
             except ValueError:
                 continue
-            reported.add(f"{gap.get('what')}:{gap.get('number')}")
+            reported.add((gap.get("what"), gap.get("number"), gap.get("day")))
         for what, number in found:
-            key = f"{what}:{number}"
-            if key in reported:
+            # an event that waits has no number yet, so that is reported again on another day
+            gap = {"what": what, "number": number} | ({"day": time.strftime("%Y-%m-%d", time.gmtime())} if number is None else {})
+            if (what, number, gap.get("day")) in reported:
                 continue
-            self._run("SELECT audit.report('audit_gap', %s)", json.dumps({"what": what, "number": number}))
+            reported.add((what, number, gap.get("day")))
+            self._run("SELECT audit.report('audit_gap', %s)", json.dumps(gap))
 
 
 def main():

@@ -1,4 +1,4 @@
-# Theta. `docker compose up -d` starts it, and nothing has to be set before: the first container makes the passwords and keys.
+# Theta. It needs Docker 28 or newer, and Linux 6.2 (6.7 for tools with network). `docker compose up -d` starts it, and nothing has to be set before: the first container makes the passwords and keys.
 #
 # A product runs this file unchanged, in a project of its own or with `include`. It reaches the server through the network `theta-api`
 # (http://theta-server:8283). What differs comes from variables, or from a second file of yours beside this one (addresses, limits).
@@ -114,12 +114,11 @@ services:
       LETTA_DIR: /data/theta
       LETTA_FILE_PERSISTENCE_AGENT_FILES_DIR: /data/agent-files
       LETTA_LANDLOCK_TCP_CONNECT_PORTS: ${LETTA_LANDLOCK_TCP_CONNECT_PORTS:-}
+      LETTA_ALLOW_LANDLOCK_ABI_BELOW_3: ${LETTA_ALLOW_LANDLOCK_ABI_BELOW_3:-}
       THETA_TOOLS_SOCKET: /run/theta-tools/tools.sock
       VLLM_API_BASE: ${VLLM_API_BASE:-}
       VLLM_API_KEY: ${VLLM_API_KEY:-}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     volumes:
       - theta-secrets-server:/secrets:ro
       - theta-state:/data/theta
@@ -137,7 +136,17 @@ services:
     scale: ${THETA_TOOLS_CONTAINERS:-1}
     pids_limit: 512
     mem_limit: ${THETA_TOOLS_MEMORY:-4g}
-    tmpfs: ["/tmp:size=16m,mode=1777", "/work:size=2g,nr_inodes=200k,mode=1733"]
+    cpu_shares: 512  # if the processors are busy, the server comes first
+    tmpfs:  # a disk for each of the users below, so no tool can fill another one's
+      - /tmp:size=16m,mode=1777
+      - /work/22000:size=256m,nr_inodes=25k,mode=1733
+      - /work/22001:size=256m,nr_inodes=25k,mode=1733
+      - /work/22002:size=256m,nr_inodes=25k,mode=1733
+      - /work/22003:size=256m,nr_inodes=25k,mode=1733
+      - /work/22004:size=256m,nr_inodes=25k,mode=1733
+      - /work/22005:size=256m,nr_inodes=25k,mode=1733
+      - /work/22006:size=256m,nr_inodes=25k,mode=1733
+      - /work/22007:size=256m,nr_inodes=25k,mode=1733
     command: [python, -I, /app/letta/bin/tools_runner.py]
     environment:
       THETA_TOOLS_SOCKET: /run/theta-tools/tools.sock
@@ -148,6 +157,7 @@ services:
       THETA_TOOLS_AT_ONCE: "8"
       THETA_AGENT_FILES: /data/agent-files
       THETA_API_PORT: "8283"
+      LETTA_ALLOW_LANDLOCK_ABI_BELOW_3: ${LETTA_ALLOW_LANDLOCK_ABI_BELOW_3:-}
       LETTA_LANDLOCK_TCP_CONNECT_PORTS: ${LETTA_LANDLOCK_TCP_CONNECT_PORTS:-}
     volumes: ["theta-tools-socket:/run/theta-tools", "theta-agent-files:/data/agent-files:ro"]
     networks: [theta-tools]
@@ -175,7 +185,7 @@ services:
 
 networks:
   theta-data: {internal: true, driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: isolated}}
-  theta-api: {internal: true}
+  theta-api: {internal: true, driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: isolated}}
   theta-out: {}
   theta-tools: {}
 

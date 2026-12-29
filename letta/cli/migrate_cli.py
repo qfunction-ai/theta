@@ -135,6 +135,14 @@ def take_the_lock(connection):
         cursor.execute("SELECT pg_try_advisory_lock(CAST(%s AS bigint))", (THE_LOCK,))
         if cursor.fetchone()[0]:
             return
+        cursor.execute(
+            "SELECT DISTINCT a.usename FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'advisory' AND l.granted"
+            " AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+            " AND l.classid = 0 AND l.objid = CAST(%s AS bigint) AND a.usename <> current_user",
+            (THE_LOCK,),
+        )
+        if holder := cursor.fetchone():
+            stop(1, f"The account {holder[0]} holds the lock of this command, and it has no reason to. Nothing was changed.")
         if time.monotonic() >= until:
             stop(1, "Another program holds the lock of the database. Nothing was changed.")
         time.sleep(THE_PAUSE)

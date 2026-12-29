@@ -7,6 +7,7 @@ gets the copies that it needs. A secret is never replaced: a new
 password for an old database would lock everybody out.
 """
 
+import fcntl
 import json
 import os
 import re
@@ -112,12 +113,16 @@ def folders():
         if not path.is_dir():
             refuse(f"the folder {name} is missing.")
         try:
+            if name == "keys":
+                fcntl.flock(os.open(path, os.O_RDONLY), fcntl.LOCK_EX)  # one at a time, until this process ends
             entries = list(path.iterdir())
         except OSError as error:
             refuse(f"the folder {name} cannot be read ({error.strerror}).")
         files = {}
         for entry in entries:
-            if entry.name.endswith(".new"):
+            if entry.name == "lost+found":
+                continue  # a disk of its own has it
+            if entry.name.endswith(".new") and not (entry.is_dir() and not entry.is_symlink()):
                 entry.unlink()  # what an interrupted start left behind: it is never used
                 continue
             if entry.is_symlink():

@@ -4,6 +4,7 @@ The real wrapper runs here, so the kernel has to have Landlock.
 """
 
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -249,6 +250,40 @@ def test_dangerous_calls_stay_closed_whatever_the_request_says(real):
     if not Path("/lib64/ld-linux-x86-64.so.2").exists():
         pytest.skip("the numbers are those of x86-64")
     assert set(real.tool(body, blocked_syscalls=[])[1].splitlines()) <= {"-1 1", "-1 13", "-1 38"}
+
+
+def test_no_memory_that_belongs_to_nobody(real):
+    """If memory runs out, the kernel ends the process with the most. What lies in a memfd counts for none, so it would end another one's tool."""
+    assert real.tool("import os\ntry: os.memfd_create('x'); print('YES')\nexcept (OSError, AttributeError): print('no')")[1] == "no\n"
+    numbers = {"x86_64": (319, 447), "aarch64": (279, 447)}[os.uname().machine]
+    body = f"import ctypes\nl = ctypes.CDLL(None)\nfor n in {numbers}: print(l.syscall(n, b'x', 0))"
+    assert real.tool(body)[1] == "-1\n-1\n"
+
+
+def test_sending_makes_no_connection(listening):
+    """Landlock's rules for ports are at connect(). Some kernels don't look at a connection that is made while sending, so the filter has to refuse it:
+    here it stands alone."""
+    code = f"""
+import ctypes, importlib.util, os, socket, struct
+spec = importlib.util.spec_from_file_location("rules", {str(RUNNER.parents[1] / "services/tool_sandbox/_landlock_ctypes.py")!r})
+rules = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rules)
+rules.prctl_set_no_new_privs()
+rules.apply_seccomp_filter([], block_fork=True, allow_network=True, tool_pid=os.getpid())
+at, l = ("127.0.0.1", 18557), ctypes.CDLL(None, use_errno=True)
+def attempt(send):
+    try:
+        with socket.socket() as s:
+            send(s)
+            return "YES"
+    except OSError as error:
+        return error.errno
+print(attempt(lambda s: s.sendto(b"x", 0x20000000, at)), attempt(lambda s: s.sendmsg([b"x"], [], 0x20000000 | 0x4000, at)))
+print(l.sendmmsg(0, None, 0, 0x20000000), ctypes.get_errno())
+print(attempt(lambda s: (s.connect(at), s.send(b"x"), s.sendmsg([b"x"]))))
+"""
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    assert done.stdout.splitlines() == ["13 13", "-1 13", "YES"], done.stdout + done.stderr
 
 
 def test_a_tool_can_not_signal_anybody(real):

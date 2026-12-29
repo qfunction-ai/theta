@@ -608,6 +608,22 @@ def test_only_from_the_beginning(db):
     assert db.numbers()[0] == 3 and db.numbers()[:3] == [3, 4, 5]
 
 
+def test_an_event_from_a_clock_that_was_ahead(db):
+    """Its date says nothing. It goes together with one after it, and holds up nobody. While none after it is due, it stays."""
+    for _ in range(5):
+        db.event()
+    db.number()
+    db.age(400, "number <= 4")
+    db.age(-4000, "number IN (1, 3)")
+    db.let_time_pass(60)
+    assert db.numbers()[0] == 5
+    db.event()
+    db.number()
+    db.age(-4000, "number = 5")
+    db.let_time_pass(60)
+    assert db.numbers()[0] == 5
+
+
 def test_an_event_without_a_number_is_never_deleted(db):
     db.event()
     db.age(4000)

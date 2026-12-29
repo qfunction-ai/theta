@@ -299,3 +299,15 @@ def test_while_the_server_works(empty, migrate):
 
 def test_the_output_names_no_address_with_a_password(empty, migrate):
     assert not re.search(r"://[^:\s]+:[^*@\s]+@", migrate().text)
+
+
+def test_the_server_holds_the_lock(empty, migrate):
+    """Its account can take it. Nobody should have to wait half an hour to be told."""
+    migrate()
+    db = Database(_uri(empty))
+    c = db.connect(db.server, SERVER_PASSWORD)
+    c.cursor().execute("SELECT pg_advisory_lock(20241207)")
+    done = migrate(1)
+    assert db.server in done.text and done.seconds < 60
+    c.close()
+    migrate()

@@ -488,6 +488,9 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False,
             # AF_VSOCK was allowed, and UDP/raw sockets were reachable.
             # Each allow-rule is a conjunction (AND) of comparisons; the
             # rules are ORed by seccomp, so one match = allowed.
+            # First: a connection is made with connect() only, where the rules for ports are. MSG_FASTOPEN would make one while sending.
+            for name, flags in (("sendto", 3), ("sendmsg", 2), ("sendmmsg", 3)):
+                _refuse_when(name, flags, _SCMP_CMP_MASKED_EQ, 0x20000000, 0x20000000)
             _socket_nr = libseccomp.seccomp_syscall_resolve_name(b"socket")
             if _socket_nr >= 0:
                 # Allow-list: a socket() call is refused unless it is

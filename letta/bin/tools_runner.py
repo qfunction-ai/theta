@@ -115,6 +115,12 @@ class Settings:
         self.processes = most_processes(self.at_once)
         if not os.path.isdir(self.work):
             stop("THETA_TOOLS_WORK has to be a folder")
+        # each user can have a disk of its own there, named by its number: then a tool that fills it is in nobody's way
+        own = [os.path.join(self.work, str(user.uid)) for user in self.users]
+        there = [os.path.isdir(folder) for folder in own]
+        if any(there) and not all(there):
+            stop(f"THETA_TOOLS_WORK has folders for some of the users only: {first} to {first + self.at_once - 1} are needed, or none")
+        self.places = dict(zip(self.users, own if all(there) else [self.work] * self.at_once))
         if not self.socket:
             stop("THETA_TOOLS_SOCKET is missing")
         if first <= self.caller < first + self.at_once:
@@ -332,14 +338,14 @@ def pack(pipe, name, most):
 def clean_up(settings, user):
     """Everything that this user has in the work folder. The caller has the user's place, so nobody else is that user now. False if something is
     left: the next tool in this place tries again."""
-    is_clean = True
-    for name in os.listdir(settings.work):
+    is_clean, place = True, settings.places[user]
+    for name in os.listdir(place):
         try:
-            if os.stat(os.path.join(settings.work, name), follow_symlinks=False).st_uid != user.uid:
+            if os.stat(os.path.join(place, name), follow_symlinks=False).st_uid != user.uid:
                 continue
         except FileNotFoundError:
             continue
-        if as_the_tool(user, settings.work, remove, name) is None:
+        if as_the_tool(user, place, remove, name) is None:
             say("something that a tool has left could not be removed")
             is_clean = False
     return is_clean
@@ -420,7 +426,7 @@ def keep(settings, connection, places):
     finally:
         ended = tool.ended | end_everything([user])
         if how == ENDED and most_files:
-            files = as_the_tool(user, settings.work, pack, tool.folder, most_files)
+            files = as_the_tool(user, settings.places[user], pack, tool.folder, most_files)
         is_clean = clean_up(settings, user)
     if how == BUSY:
         say("a tool could not be started")
@@ -465,7 +471,7 @@ class Tool:
             resource.setrlimit(resource.RLIMIT_NPROC, (settings.processes, settings.processes))
         become(user)
         os.umask(0o077)
-        folder = tempfile.mkdtemp(dir=settings.work)
+        folder = tempfile.mkdtemp(dir=settings.places[user])
         os.write(tell, os.path.basename(folder).encode())
         os.chdir(folder)
         if with_staging:
@@ -555,7 +561,8 @@ class Server:
         for sign in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sign, self._stop)
         libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
-        os.chmod(settings.work, 0o1733)  # each tool makes its own folder there and can't see the names of the others
+        for place in {settings.work, *settings.places.values()}:
+            os.chmod(place, 0o1733)  # each tool makes its own folder there and can't see the names of the others
         self.sweep()
         try:
             os.unlink(settings.socket)  # after a power cut the old one is still there

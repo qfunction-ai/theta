@@ -716,3 +716,41 @@ def test_two_rights_are_enough(runner):
         "print([l.split()[1] for l in open('/proc/self/status') if l.startswith(('NoNewPrivs', 'CapAmb', 'CapInh'))])"
     )[2]
     assert of_the_tool == b"['0000000000000000', '0000000000000000', '1']\n"
+
+
+# --- a disk for each user ------------------------------------------------------------------------------------------------------
+
+
+class WithDisks(Runner):
+    """The Compose file gives each user of a tool a disk of its own, named by its number."""
+
+    missing = 0
+
+    def command(self):
+        for i in range(8 - self.missing):
+            (self.work / str(TOOLS + i)).mkdir()
+        return super().command()
+
+
+class WithOneMissing(WithDisks):
+    missing = 1
+
+
+@pytest.mark.skipif(not ROOT, reason="the tools are other users")
+def test_each_user_works_on_its_own_disk(make):
+    runner = make(WithDisks)
+    body = "import os, time\nopen('left', 'w').write('x')\nos.mkdir('../another')\nprint(os.getuid(), os.path.dirname(os.getcwd()), flush=True)\ntime.sleep(1)"
+    waiting = [runner.send(body) for _ in range(3)]
+    seen = [runner.answer(s)[2].decode().split() for s in waiting]
+    assert len({user for user, _ in seen}) == 3
+    assert all(folder == str(runner.work / user) for user, folder in seen)
+    assert not [p for disk in runner.work.iterdir() for p in disk.iterdir()], "nothing stays"
+    assert all(p.stat().st_mode & 0o7777 == 0o1733 and p.stat().st_uid == 0 for p in runner.work.iterdir()), (
+        "root's, so a tool can't close it"
+    )
+
+
+@pytest.mark.skipif(not ROOT, reason="the tools are other users")
+def test_a_disk_that_is_missing_is_a_mistake(tmp_path):
+    with pytest.raises(AssertionError, match="for some of the users only"):
+        WithOneMissing(tmp_path)

@@ -122,6 +122,8 @@ DECLARE
   this_run timestamptz := clock_timestamp();
   oldest_that_stays timestamptz := this_run - make_interval(days => greatest(90, (SELECT keep_days FROM audit.settings)));
   first_that_stays bigint;
+  -- an event from a moment when the clock was ahead: its date says nothing, so it goes when an event after it goes
+  a_true_date timestamptz := this_run + interval '1 day';
   last_hash text;
 BEGIN
   SELECT * INTO s FROM audit.state FOR UPDATE;
@@ -140,8 +142,11 @@ BEGIN
   IF s.deleted_before IS NULL THEN RETURN; END IF;
 
   SELECT coalesce(min(number), s.last_number + 1) INTO first_that_stays FROM audit.security_events
-  WHERE number IS NOT NULL
+  WHERE number IS NOT NULL AND (created_at <= a_true_date) IS NOT FALSE
     AND (keep_until >= this_run OR created_at >= s.deleted_before OR created_at >= oldest_that_stays) IS NOT FALSE;
+  first_that_stays := 1 + coalesce((
+    SELECT max(number) FROM audit.security_events WHERE number < first_that_stays AND (created_at <= a_true_date) IS NOT FALSE
+  ), 0);
   SELECT coalesce(min(number), 0), coalesce(max(number), 0), count(*) INTO first, last, count
   FROM audit.security_events WHERE number < first_that_stays;
   IF count = 0 THEN RETURN; END IF;

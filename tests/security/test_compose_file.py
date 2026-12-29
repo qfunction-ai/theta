@@ -179,9 +179,16 @@ def test_the_places_for_tools(services):
     s = services["theta-tools"]
     env, places = env_of(s), int(env_of(s)["THETA_TOOLS_AT_ONCE"])
     assert int(s["pids_limit"]) >= 1 + 2 * places + 64 + 40 * places
-    work = [t for t in s["tmpfs"] if t.startswith(env["THETA_TOOLS_WORK"] + ":")]
-    assert len(work) == 1 and "nr_inodes=" in work[0], "a tool could use up the names of files, too"
     first = int(env["THETA_TOOLS_UID"])
+    disks = dict(t.split(":", 1) for t in s["tmpfs"] if t.startswith(env["THETA_TOOLS_WORK"]))
+    assert set(disks) == {f"{env['THETA_TOOLS_WORK']}/{user}" for user in range(first, first + places)}, (
+        "a disk for each: one tool that fills a common one stops the tools of all others"
+    )
+    for options in disks.values():
+        assert re.search(r"\bsize=\d+m\b", options) and "nr_inodes=" in options, "a tool could use up the names of files, too"
+        assert "mode=1733" in options and "uid=" not in options, "the tool may not close its own disk for the next one"
+    megabytes = sum(int(re.search(r"size=(\d+)m", options)[1]) for options in disks.values())
+    assert megabytes * 2 <= 4096 == int(re.search(r":-(\d+)g", RAW_TOOLS_MEMORY)[1]) * 1024, "what lies on them counts as memory"
     assert first >= 10_000, "a user of the machine with the same number would share the limit of processes with a tool"
     assert str(env["THETA_TOOLS_CALLER_UID"]) == "21001" and not {*range(first, first + places)} & set(USERS.values())
 
@@ -202,7 +209,10 @@ def test_the_networks_themselves(compose):
     assert data["internal"] is True and data["driver_opts"]["com.docker.network.bridge.gateway_mode_ipv4"] == "isolated", (
         "internal alone still reaches the machine"
     )
-    assert networks["theta-api"]["internal"] is True, "it's the way for a product to the server, and for nothing else"
+    api = networks["theta-api"]
+    assert api["internal"] is True and api["driver_opts"] == data["driver_opts"], (
+        "it's the way for a product to the server, and for nothing else"
+    )
 
 
 def test_no_open_port(services):
@@ -227,7 +237,9 @@ def test_volumes(compose, services):
 
 
 SECRET = re.compile(r"PASSWORD|SECRET(?!S$)|_KEY|TOKEN|CREDENTIAL")
-FROM_OUTSIDE = {"theta-server": {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "VLLM_API_KEY"}}
+# not the keys of other providers: a product often has OPENAI_API_KEY in its `.env`, for itself. Who wants Theta to have it says so in a second file
+FROM_OUTSIDE = {"theta-server": {"VLLM_API_KEY"}}
+RAW_TOOLS_MEMORY = re.search(r"mem_limit: (\$\{THETA_TOOLS_MEMORY:-\d+g\})", FILE.read_text())[1]
 
 
 @each
@@ -294,6 +306,20 @@ def test_what_comes_from_outside_has_a_name_that_is_ours():
     others = {"VLLM_API_BASE", "OLLAMA_BASE_URL"} | FROM_OUTSIDE["theta-server"]
     assert not {n for n in names if not n.startswith(("THETA_", "LETTA_"))} - others
     assert others <= names, "without its address, nobody reaches the model server"
+
+
+def test_the_operator_can_accept_an_older_kernel(services):
+    """The server says it in its report, and the container of the tools decides."""
+    for name in ("theta-server", "theta-tools"):
+        assert "LETTA_ALLOW_LANDLOCK_ABI_BELOW_3" in env_of(services[name]), name
+
+
+def test_the_server_comes_before_the_tools(services):
+    assert services["theta-tools"]["cpu_shares"] < 1024 and "cpu_shares" not in services["theta-server"]
+
+
+def test_the_file_says_what_it_needs():
+    assert "Docker 28" in FILE.read_text()[:600]
 
 
 def test_each_variable_is_one_that_the_code_reads(services):

@@ -291,3 +291,23 @@ def test_a_new_secret_that_nobody_knows(place):
     """A name with a typo."""
     done = place.start(**{"THETA_NEW_SECRETS": "admim"})
     assert done.returncode == 1 and "admim" in done.stderr and place.all() == {}
+
+
+def test_a_volume_that_is_a_disk_of_its_own(place):
+    (place.folder / "keys" / "lost+found").mkdir()
+    assert place.start().returncode == 0 and set(place.originals()) == SECRETS
+
+
+def test_a_folder_with_the_name_of_an_interrupted_file(place):
+    (place.folder / "server" / "redis.new").mkdir()
+    done = place.start()
+    assert done.returncode != 0 and "server/redis.new" in done.stdout + done.stderr
+
+
+def test_several_at_once(place):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(6) as pool:
+        assert [done.returncode for done in pool.map(lambda _: place.start(), range(6))] == [0] * 6
+    originals = place.originals()
+    assert all(text == originals[name] for (_, name), text in place.all().items() if name in originals)

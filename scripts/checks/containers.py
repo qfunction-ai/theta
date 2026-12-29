@@ -359,7 +359,7 @@ def check_network(network, project, wrong):
     if name in ISOLATED:
         if not network.get("Internal"):
             wrong(f"{name}: it is not internal")
-        if name == "theta-data" and (network.get("Options") or {}).get("com.docker.network.bridge.gateway_mode_ipv4") != "isolated":
+        if (network.get("Options") or {}).get("com.docker.network.bridge.gateway_mode_ipv4") != "isolated":
             wrong(f"{name}: it reaches the machine")
 
 

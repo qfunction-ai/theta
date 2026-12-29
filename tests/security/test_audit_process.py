@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import tracemalloc
 from urllib.parse import urlparse
 
 import pytest
@@ -200,6 +201,26 @@ def test_a_name_arrives_as_it_is(db, audit, out, name):  # noqa: F811
     (line,) = out.lines()
     assert (line["principal_id"], line["idp_subject"], line["actor_id"]) == (name, name, name)
     assert line.get("agent_id") is None and line.get("run_id") is None, "nothing isn't an empty name"
+
+
+def test_many_large_events_need_little_memory(db, audit, monkeypatch):  # noqa: F811
+    """One odd letter makes each letter of a text four bytes long. The container has 256 MB."""
+    data = json.dumps({"i": "x" * 65000 + "\U0001f600"}, ensure_ascii=False)
+    db.as_server(
+        "INSERT INTO audit.security_events (id, event_type, event_data, scope)"
+        " SELECT 'sevt-' || g, 'tool_x', CAST(%s AS json), 'deployment' FROM generate_series(1, 400) g",
+        data,
+    )
+    audit.number()
+    lines = []
+    monkeypatch.setattr(audit, "write", lambda line: lines.append(1))
+    tracemalloc.start()
+    try:
+        audit.copy()
+        most = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(lines) == 400 and most < 40_000_000
 
 
 def test_data_that_is_nested_deeply_stops_nothing(db, audit, out):  # noqa: F811
@@ -476,6 +497,18 @@ def test_an_event_that_got_no_number(db, audit):  # noqa: F811
     events(db, 1)
     db.owner("UPDATE audit.security_events SET created_at = created_at - interval '10 minutes'")
     assert audit.check() and kinds(db, "audit_gap")[0]["what"] == "waiting"
+
+
+def test_one_that_waits_is_reported_again_on_another_day(db, audit, monkeypatch):  # noqa: F811
+    """There's no number to tell one case from the next. Once in the life of the log is too rare, and once an hour is too often."""
+    events(db, 1)
+    db.owner("UPDATE audit.security_events SET created_at = created_at - interval '10 minutes'")
+    audit.check()
+    audit.check()
+    assert len(kinds(db, "audit_gap")) == 1
+    monkeypatch.setattr(audit_log.time, "gmtime", lambda *_: time.struct_time((2099, 1, 2, 0, 0, 0, 0, 2, 0)))
+    audit.check()
+    assert [gap["what"] for gap in kinds(db, "audit_gap")] == ["waiting", "waiting"]
 
 
 # --- the process -------------------------------------------------------------------------------------------------------------------------------------------------------

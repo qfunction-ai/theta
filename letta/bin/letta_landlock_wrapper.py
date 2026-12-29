@@ -243,8 +243,8 @@ def apply_landlock(config):
         if not _weak_abi_opt_in(config):
             print(
                 f"ERROR: tool refused: this kernel has Landlock ABI {abi}, which can't restrict file "
-                "truncation (needs ABI >= 3, Linux 6.2+). Set LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true in the "
-                "server environment to accept that gap.",
+                "truncation (needs ABI >= 3, Linux 6.2+). Set LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true for the "
+                "server and for theta-tools to accept that gap.",
                 file=sys.stderr,
             )
             print(
@@ -348,6 +348,8 @@ def apply_seccomp(config):
         "init_module", "finit_module", "delete_module",
         "kexec_load", "kexec_file_load",
         "io_uring_setup", "io_uring_enter", "io_uring_register",
+        # memory that belongs to no process: if it runs out, the kernel would end somebody else's tool
+        "memfd_create", "memfd_secret",
     ]
     for _name in MANDATORY_BLOCKED:
         if _name not in blocked:

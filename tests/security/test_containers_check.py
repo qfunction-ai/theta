@@ -117,7 +117,7 @@ def good():
             }
         )
     networks = [
-        {"Id": n, "Name": f"shop_{n}", "Internal": n in ("theta-data", "theta-api"), "Options": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"} if n == "theta-data" else {}, "Labels": {"com.docker.compose.project": "shop", "com.docker.compose.network": n}}
+        {"Id": n, "Name": f"shop_{n}", "Internal": n in ("theta-data", "theta-api"), "Options": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"} if n in ("theta-data", "theta-api") else {}, "Labels": {"com.docker.compose.project": "shop", "com.docker.compose.network": n}}
         for n in ("theta-data", "theta-api", "theta-out", "theta-tools")
     ]  # fmt: skip
     processes = {n: status(u) for n, u in USERS.items()}
