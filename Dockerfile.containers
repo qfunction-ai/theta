@@ -80,6 +80,12 @@ RUN rm -rf /app/uv-python/cpython-3.12.12-linux-*/lib/python3.12/site-packages/p
         /app/uv-python/cpython-3.12.12-linux-*/lib/python3.12/site-packages/setuptools \
         /app/uv-python/cpython-3.12.12-linux-*/lib/python3.12/site-packages/setuptools-*.dist-info
 
+# Windows on a screen: a server has none. Without this part of Python, the
+# image needs no Tcl, no Tk and no X11.
+RUN cd /app/uv-python/cpython-3.12.12-linux-*/lib && \
+    rm -rf python3.12/tkinter python3.12/idlelib python3.12/turtledemo python3.12/turtle.py \
+        python3.12/lib-dynload/_tkinter*.so libtcl* libtk* tcl* tk* itcl* thread*
+
 # The Landlock exec rule covers /app/.venv/bin only, so the venv's
 # interpreter must be a REAL binary there (a symlink to
 # /app/uv-python/bin would be denied at exec time on its resolved path).
@@ -96,21 +102,13 @@ RUN set -e; \
 # and Python's own library too, or every start compiles thousands of
 # files again. A few files of the packages cannot be compiled, and the
 # build goes on there.
-RUN /app/.venv/bin/python -m compileall -q /app/letta /app/alembic /app/.venv/lib/python3.12/site-packages /app/.venv/bin /app/uv-python/cpython-3.12.12-linux-aarch64-gnu/lib/python3.12
+RUN /app/.venv/bin/python -m compileall -q /app/letta /app/alembic /app/.venv/lib/python3.12/site-packages /app/.venv/bin /app/uv-python/cpython-3.12.12-linux-*/lib/python3.12
 
 # The two word lists of tiktoken are loaded now, into a folder that the
 # setting for them names, because later there may be no internet.
 RUN mkdir -p /app/tiktoken && \
     DATA_GYM_CACHE_DIR=/app/tiktoken /app/.venv/bin/python -c "import tiktoken; [tiktoken.get_encoding(name) for name in ('cl100k_base', 'o200k_base')]" && \
     ls -l /app/tiktoken
-
-# The libraries that the packages need while they run. The list comes
-# from ldd over the environment's binaries and its shared objects, and
-# the sandbox's library comes with it.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        libseccomp2 \
-        libpq5 \
-    && rm -rf /var/lib/apt/lists/*
 
 
 # The image itself: the same debian, with the few libraries that Theta
@@ -185,10 +183,7 @@ RUN set -eux; \
     DEBIAN_FRONTEND=noninteractive apt-get update; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         libseccomp2 \
-        libpq5 \
-        libtcl8.6 \
-        libtk8.6 \
-    ; \
+        libpq5; \
     rm -rf /var/lib/apt/lists/*; \
     missing="$(find /app -type f \( -name '*.so' -o -name '*.so.*' -o -name 'python3.*' \) -exec ldd {} \; 2>/dev/null | grep 'not found' | sort -u)"; \
     if [ -n "$missing" ]; then \
@@ -218,14 +213,8 @@ RUN set -eux; \
         fi; \
     done
 
-# The image's own default for the encryption: a container that starts
-# without an environment gets it, and a container that brings its own
-# key uses the key. The file is in the environment's site-packages,
-# because that is the one place every Python in the image reads at its
-# The image gives up no protection: it does not switch the encryption
-# off. A server whose key file is missing refuses to start, and that
-# refusal is the protection - not a fault.
-
+# No setting here gives up a protection. A server without a key for the
+# encryption refuses to start, and so it should.
 ENV PATH="/app/.venv/bin:$PATH" \
     VIRTUAL_ENV=/app/.venv \
     PYTHONDONTWRITEBYTECODE=1 \
