@@ -1,0 +1,31 @@
+# The smoke test's own additions to the containers that a product gets.
+#
+# It changes nothing about their safety: only the server gets an address
+# on this machine, the host's name for Ollama, and the settings that
+# the old file had. Every other container runs exactly as a product
+# gets it.
+
+services:
+  theta-server:
+    ports:
+      # the port on this machine; the rig gives the second project one
+      # of its own
+      - "127.0.0.1:${SMOKE_PORT:-8283}:8283"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      # Host Ollama for the local models (checks 3-4; the rest need no LLM).
+      # NOTE: ModelSettings has NO env prefix - the variable is
+      # OLLAMA_BASE_URL, not LETTA_OLLAMA_BASE_URL. The /v1 suffix
+      # mirrors the teaching-app consumer's compose (OpenAI-compat surface).
+      OLLAMA_BASE_URL: http://host.docker.internal:11434/v1
+      # The rig calls data routes with the server password; allow keeps
+      # that evidence working until the rig moves to app credentials.
+      # The second project says deny, so that the data plane is under the
+      # default - which is what checks 36.3 to 36.5 need.
+      LETTA_ADMIN_DATA_PLANE: ${SMOKE_ADMIN_DATA_PLANE-allow}
+      # A live-looking vLLM credential the server holds.
+      # VLLM_API_BASE is unreachable on purpose so nothing is ever called.
+      # The in-sandbox probe (check 35) must prove tool code can't read the key.
+      VLLM_API_BASE: http://vllm-unreachable.invalid:9/v1
+      VLLM_API_KEY: ${N3_CANARY:?N3_CANARY must be set by the rig (runtime-generated canary)}
