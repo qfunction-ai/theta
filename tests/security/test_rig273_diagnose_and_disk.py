@@ -23,8 +23,8 @@ def rig_text():
 
 def test_check1_failure_dumps_head_then_tail(rig_text):
     assert "_dump_container_log" in rig_text
-    assert 'logs --no-color letta 2>&1 | _mask_db_urls | head -60' in rig_text
-    assert "--tail 80" in rig_text
+    assert "logs --no-color theta-server 2>&1 | _mask_db_urls | head -60" in rig_text
+    assert '--tail 80 "${_one}" 2>&1 | _mask_db_urls' in rig_text and "theta-migrate" in rig_text
     # both sections' titles, so a reader can tell them apart
     assert "first 60 lines" in rig_text and "last 80 lines" in rig_text
 

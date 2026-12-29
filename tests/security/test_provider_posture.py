@@ -244,7 +244,7 @@ def test_listing_and_handles_apply_the_posture():
 
 def test_the_rig_checks_the_startup_line():
     rig = (ROOT / "scripts/smoke/smoke_test.sh").read_text()
-    assert 'verdict_34 "$(docker compose -f "${COMPOSE_FILE}" logs --no-color letta 2>&1)"' in rig
+    assert 'verdict_34 "$(server_log 2>&1)"' in rig
     assert "\nEXPECTED=87\n" in rig  # check 34 is the 72nd
 
 

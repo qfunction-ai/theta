@@ -19,12 +19,9 @@ def test_check19_event_query_passes_the_agent_id():
     start = text.index("R19_EVENTS_CANARY=")
     end = text.index("check 19 frames carrying the raw canary", start)
     block = text[start:end]
-    assert "-e R19_AGENT_ID=\"${R19_AGENT_ID}\"" in block, (
-        "check 19's event counts must pass the agent id explicitly with exec -e"
-    )
     # all three counters (the typed canary count, the untyped count, and
-    # the tool-named count the verdict consumes) carry it
-    assert block.count("-e R19_AGENT_ID=") == 3, "each counter passes the id"
+    # the tool-named count the verdict consumes) ask about this agent
+    assert block.count("agent_id = '${R19_AGENT_ID}'") == 3 and block.count("ask_db ") == 3
     # the counters run before the verdict consumes the tool-named count
     assert block.index("R19_EVENTS_TOOL=") < block.index("verdict_19 \"${R19_FILE}\"")
     # the untyped count exists and the UNREADABLE branch names the cause

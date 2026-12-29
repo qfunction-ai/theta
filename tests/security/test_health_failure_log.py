@@ -21,9 +21,9 @@ PW = "pl" + "anted-pw-h1"
 DOCKER = """#!/bin/sh
 echo "docker $*" >> "$STUB_LOG"
 case "$*" in
-  *" ps -aq letta"*) echo ctr123 ;;
-  "inspect "*) echo "exited exit=1 restarts=0" ;;
-  *" logs --no-color --tail 80 letta"*)
+  *" up "*) exit 1 ;;
+  *" ps -a "*) echo "theta-migrate exited exit=1" ;;
+  *" logs --no-color --tail 80 theta-migrate"*)
     echo "Attempting to migrate database..."
     echo "Using database:  postgres""ql+pg8000://letta:${PLANTED}@localhost:5432/letta"
     echo "sqlalchemy.exc.ProgrammingError: planted failure"
@@ -36,8 +36,8 @@ exit 0
 
 def _branch():
     text = RIG.read_text()
-    start = text.index('  bad "1. server healthy (no response on ${BASE} after 120s)"')
-    end = text.index("  exit 1\nfi\n", start) + len("  exit 1\n")
+    start = text.index("_dump_container_log() {")
+    end = text.index("  exit 1\nfi\n", start) + len("  exit 1\nfi\n")
     return text, text[start:end]
 
 
@@ -49,7 +49,7 @@ def _run(tmp_path):
     stub.mkdir()
     (stub / "docker").write_text(DOCKER)
     (stub / "docker").chmod(0o755)
-    script = "\n".join(["set -uo pipefail", "PASS=0; FAIL=0", "COMPOSE_FILE=c.yml; BASE=http://localhost:1", *defs, branch])
+    script = "\n".join(["set -uo pipefail", "PASS=0; FAIL=0", "BASE=http://localhost:1", 'compose() { docker compose "$@"; }', *defs, branch])
     env = {"PATH": f"{stub}{os.pathsep}/usr/bin:/bin", "STUB_LOG": str(tmp_path / "log"), "PLANTED": PW}
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=60)
     return r, (tmp_path / "log").read_text()
@@ -60,13 +60,13 @@ def test_health_failure_prints_state_and_masked_log(tmp_path):
     out = r.stdout + r.stderr
     assert r.returncode == 1, out
     assert "  FAIL  1. server healthy" in out
-    assert "container state: exited exit=1 restarts=0" in out
+    assert "theta-migrate exited exit=1" in out
     assert "    | ERROR: Database migration failed!" in out
     assert "    | sqlalchemy.exc.ProgrammingError: planted failure" in out
     assert PW not in out, "the log dump printed a password"
     assert "letta:<redacted>@localhost" in out and "redis://:<redacted>@cache" in out
     assert out.index("ERROR: Database migration failed!") < out.index("aborting")
-    assert "logs --no-color --tail 80 letta" in log
+    assert "logs --no-color --tail 80 theta-migrate" in log
 
 
 def test_the_dump_comes_before_the_exit_and_runs_no_teardown(tmp_path):

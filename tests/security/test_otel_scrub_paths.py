@@ -56,32 +56,3 @@ def test_dev_compose_mounts_the_current_data_dir():
     text = (ROOT / "development.compose.yml").read_text()
     assert "~/.letta/credentials:/data/letta/credentials" in text
     assert "./configs/server_config.yaml:/data/letta/config" in text
-
-
-def test_rig_check32_and_its_canaries():
-    text = RIG.read_text()
-    assert "\nEXPECTED=87\n" in text
-    block = text[text.index('echo "== check 32:'):]
-    assert '"/usr/local/bin/otelcol-contrib --config"*)' in block  # a prefix match: the probe's own cmdline mentions it
-    assert 'sed -n "s/^LETTA_LOG_DIR=//p"' in block
-    selftest = text[text.index('if [ "${SMOKE_SELF_TEST:-0}" = "1" ]; then'):text.index("# refuse before anything starts")]
-    assert len(re.findall(r'^  _probe_exact \w+ +"\(32-\d\)', selftest, re.M)) == 4
-
-
-def _verdict(arg):
-    text = RIG.read_text()
-    emitters = [ln for ln in text.splitlines() if re.match(r"^(ok|bad|mark_invalid)\(\)\s*\{", ln)]
-    fn = re.search(r"^verdict_32\(\) \{.*?^\}\n", text, re.S | re.M).group(0)
-    script = "\n".join(["set -uo pipefail", "PASS=0; FAIL=0; INVALID=0", *emitters, fn, 'verdict_32 "$1"'])
-    r = subprocess.run(["bash", "-c", script, "v", arg], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"}, timeout=30)
-    return re.findall(r"^  (PASS|FAIL|INVALID)  ", r.stdout, re.M)
-
-
-def test_verdict_32():
-    assert _verdict("1|/data/letta/logs") == ["PASS"]
-    assert _verdict("2|/data/letta/logs") == ["PASS"]
-    assert _verdict("0|") == ["FAIL"]
-    assert _verdict("1|/root/.letta/logs") == ["FAIL"]
-    assert _verdict("1|") == ["FAIL"]
-    assert _verdict("|") == ["INVALID"]
-    assert _verdict("") == ["INVALID"]

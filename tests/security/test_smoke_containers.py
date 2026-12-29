@@ -123,3 +123,19 @@ def test_its_own_test_passes_without_docker():
 def test_the_script_is_correct_bash():
     done = subprocess.run(["bash", "-n", str(SMOKE)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
+
+
+def test_each_question_goes_to_the_server_that_runs():
+    """The first one has ended when the second one starts. A question to the wrong one fails, or worse, is answered by nobody and counts as fine."""
+    text = script()
+    start = text.index("# 36.3-36.5: the app-principal sample")
+    functions = text.index("# v0.16.38: the smoke server runs in SECURE mode")
+    before, after = text[functions:start], text[start:]
+    assert not re.search(r"deny_compose|deny_ask_db|DENY_BASE", before)
+    after = after[after.index("\ncompose down -v") + len("\ncompose down -v") :]
+    for line in after.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        assert not re.search(r"(?<![\w-])(compose|in_server|in_tools|server_log|ask_db) |\$\{BASE\}", line), line.strip()[:120]
+        if "DENY_BASE}" in line and "curl" in line:
+            assert "command curl" in line, f"the function `curl` adds the password of the first server: {line.strip()[:100]}"

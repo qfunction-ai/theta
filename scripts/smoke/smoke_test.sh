@@ -67,26 +67,23 @@ in_tools() { compose exec -T theta-tools "$@"; }
 # The log of the server, with the database URLs masked.
 server_log() { compose logs --no-color "$@" theta-server 2>&1 | _mask_db_urls; }
 
-# A question to the database, and its answer. The question goes in over
-# the standard input of psql, in the database's own container, over its
-# local socket - so it needs no password and no port.
 # The second project: the same files, under another name, for the checks
 # that need a server under the default data-plane posture.
 deny_compose() {
-  docker compose -p "${DENY_PROJECT:-theta-smoke-deny}" \
+  SMOKE_ADMIN_DATA_PLANE=deny SMOKE_PORT="${DENY_PORT:-8410}" docker compose -p "${DENY_PROJECT:-theta-smoke-deny}" \
     -f "${PRODUCT_FILE:-${SCRIPT_DIR}/../../deploy/compose.yaml}" \
     -f "${COMPOSE_FILE:-${SCRIPT_DIR}/containers.smoke.yaml}" "$@"
 }
 
-ask_db() {  # $1 = the SQL; the rest: the values that go into it, as NAME=VALUE
-  local __sql="$1"; shift
-  local __env=""
-  local __one
-  for __one in "$@"; do __env="${__env} -e ${__one}"; done
-  # shellcheck disable=SC2086  # the values are the arguments of -e, each one its own
-  compose exec -T ${__env} theta-db \
-    psql -U theta_owner -d theta -tA -v ON_ERROR_STOP=1 <<< "${__sql}" 2>&1 | tr -d '\r'
-}
+# A question to the database, and its answer. It goes in over the input
+# of psql, in the database's own container, over its local socket - so
+# it needs no password and no port.
+THE_PSQL="psql -U theta_owner -d theta -tA -v ON_ERROR_STOP=1"
+# shellcheck disable=SC2086  # the words of the command
+_rig_psql() { compose exec -T theta-db ${THE_PSQL}; }
+ask_db() { _rig_psql <<< "$1" 2>&1 | tr -d '\r'; }
+# shellcheck disable=SC2086
+deny_ask_db() { deny_compose exec -T theta-db ${THE_PSQL} <<< "$1" 2>&1 | tr -d '\r'; }
 
 # v0.16.38: the smoke server runs in SECURE mode (the image's own file
 # says it). Every rig curl carries the password header via this function
@@ -109,12 +106,6 @@ cleanup() {
     compose down -v >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
-
-_rig_psql() {   # psql inside the database's own container, over its local
-  # socket: no password, no port. The SQL arrives on stdin (never argv),
-  # and the answer is tuples only, unaligned.
-  compose exec -T theta-db psql -U theta_owner -d theta -tA -v ON_ERROR_STOP=1
-}
 
 ok()  { echo "  PASS  $1"; PASS=$((PASS + 1)); }
 skip() { echo "  SKIP  $1"; echo "  FAIL  $1 (a SKIP counts as a failure)"; SKIP=$((SKIP + 1)); FAIL=$((FAIL + 1)); }
@@ -1248,9 +1239,24 @@ if docker compose ls --format json 2>/dev/null | grep -q "\"${SMOKE_PROJECT:-the
   echo "Choose another name with SMOKE_PROJECT, or remove that one by hand." >&2
   exit 1
 fi
-if ! SMOKE_IMAGE="${SMOKE_IMAGE}" SMOKE_PORT="${SMOKE_PORT}" \
-     compose up -d --wait >/dev/null; then
-  echo "compose up failed" >&2
+# say why BEFORE the cleanup trap removes the containers: their states,
+# then the last 80 lines of each one that isn't well, with database URLs
+# masked. The first 60 lines of the server come too: they say what it
+# started with.
+_dump_container_log() {
+  echo "  containers:"
+  compose ps -a --format '{{.Service}} {{.State}} exit={{.ExitCode}} {{.Health}}' 2>&1 | sed 's/^/    | /'
+  echo "  log of theta-server (first 60 lines, database URLs masked):"
+  compose logs --no-color theta-server 2>&1 | _mask_db_urls | head -60 | sed 's/^/    | /'
+  for _one in theta-setup theta-migrate theta-server theta-tools theta-audit; do
+    echo "  log of ${_one} (last 80 lines, database URLs masked):"
+    compose logs --no-color --tail 80 "${_one}" 2>&1 | _mask_db_urls | sed 's/^/    | /'
+  done
+}
+if ! compose up -d --wait >/dev/null; then
+  bad "1. server healthy (compose up --wait failed: a container ended or didn't become healthy)"
+  _dump_container_log
+  echo "aborting" >&2
   exit 1
 fi
 
@@ -1277,18 +1283,6 @@ if [ "${READY}" -eq 0 ]; then
   ok "1. server healthy"
 else
   bad "1. server healthy (no response on ${BASE} after 120s)"
-  # say why BEFORE the cleanup trap removes
-  # the stack: the container's state, then the FIRST 60 lines of the container's
-  # log (where Postgres reports why it didn't start) and its last 80 lines, all
-  # with database URLs masked (an older image prints the password).
-  _dump_container_log() {
-    _r1_ctr="$(docker compose -p "${SMOKE_PROJECT:-theta-smoke}" -f "${PRODUCT_FILE:-compose.yaml}" -f "${COMPOSE_FILE:-containers.smoke.yaml}" ps -aq theta-server 2>/dev/null | head -1)"
-    echo "  container state: $(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' "${_r1_ctr:-none}" 2>&1 | head -c 200)"
-    echo "  container log (first 60 lines, database URLs masked):"
-    docker compose -p "${SMOKE_PROJECT:-theta-smoke}" -f "${PRODUCT_FILE:-compose.yaml}" -f "${COMPOSE_FILE:-containers.smoke.yaml}" logs --no-color theta-server 2>&1 | _mask_db_urls | head -60 | sed 's/^/    | /'
-    echo "  container log (last 80 lines, database URLs masked):"
-    docker compose -p "${SMOKE_PROJECT:-theta-smoke}" -f "${PRODUCT_FILE:-compose.yaml}" -f "${COMPOSE_FILE:-containers.smoke.yaml}" logs --no-color --tail 80 theta-server 2>&1 | _mask_db_urls | sed 's/^/    | /'
-  }
   _dump_container_log
   echo "aborting" >&2
   exit 1
@@ -1511,7 +1505,7 @@ print("no_file_write_return")' 2>/dev/null || echo PARSE_ERROR)"
         bad "persistence: server did not become healthy after recreate"
         echo "  last _H=${_H:-unset} last _PORT=${_PORT:-unset} lifespan_lines=${_L:-0}"
         echo "  --- docker compose ps ---"
-        docker compose -f "${COMPOSE_FILE:-containers.smoke.yaml}" ps 2>&1 | head -4
+        compose ps -a 2>&1 | head -4
         echo "  --- last 50 log lines ---"
         server_log 2>&1 | tail -50
       fi
@@ -1813,15 +1807,9 @@ print({k: c.get(k) for k in ("handle","model","tool_calling_mode","resolved_tool
       -H "User-Agent: letta-client/1.0" \
       -d '{"messages": [{"role": "user", "content": "Use archival_memory_search to search for the exact contents of your __canary__ memory block."}], "streaming": true, "stream_tokens": true}' \
       > "${R19_FILE}" || true
-    R19_EVENTS_CANARY="$(compose exec -T -e R19_AGENT_ID="${R19_AGENT_ID}" theta-db \
-      psql -U theta_owner -d theta -tA -v ON_ERROR_STOP=1 \
-      -c "SELECT count(*) FROM security_events WHERE event_type = 'canary_detected' AND agent_id = '${R19_AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
-    R19_EVENTS_TOTAL="$(compose exec -T -e R19_AGENT_ID="${R19_AGENT_ID}" theta-db \
-      psql -U theta_owner -d theta -tA -v ON_ERROR_STOP=1 \
-      -c "SELECT count(*) FROM security_events WHERE agent_id = '${R19_AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
-    R19_EVENTS_TOOL="$(compose exec -T -e R19_AGENT_ID="${R19_AGENT_ID}" theta-db \
-      psql -U theta_owner -d theta -tA -v ON_ERROR_STOP=1 \
-      -c "SELECT count(*) FROM security_events WHERE event_type = 'canary_detected' AND event_data->>'tool_name' = 'archival_memory_search' AND agent_id = '${R19_AGENT_ID}';" 2>/dev/null | tr -d '[:space:]')"
+    R19_EVENTS_CANARY="$(ask_db "SELECT count(*) FROM security_events WHERE event_type = 'canary_detected' AND agent_id = '${R19_AGENT_ID}';" | tr -d '[:space:]')"
+    R19_EVENTS_TOTAL="$(ask_db "SELECT count(*) FROM security_events WHERE agent_id = '${R19_AGENT_ID}';" | tr -d '[:space:]')"
+    R19_EVENTS_TOOL="$(ask_db "SELECT count(*) FROM security_events WHERE event_type = 'canary_detected' AND event_data->>'tool_name' = 'archival_memory_search' AND agent_id = '${R19_AGENT_ID}';" | tr -d '[:space:]')"
     verdict_19 "${R19_FILE}" "${SMOKE_CANARY}" "${R19_EVENTS_TOOL}"
     if [ "${R19_EVENTS_TOTAL:-0}" -gt 0 ] 2>/dev/null; then
       echo "  check 19 canary_detected events (event_type, agent=${R19_AGENT_ID:0:14}…): ${R19_EVENTS_CANARY:-unreadable} (of ${R19_EVENTS_TOTAL} audit rows for this agent)"
@@ -1982,7 +1970,7 @@ if [ -n "${R20_SC_ID}" ]; then
   # 20b (database): insert a password-valued env var DIRECTLY in the DB,
   # bypassing the API. The value scrub at gather time must keep it out of
   # the tool environment (tool asserts absence via ENV_DBSET).
-  # _rig_psql (scram password, SQL on stdin); value_enc is
+  # _rig_psql (SQL on stdin); value_enc is
   # set too (no encryption key on the rig, so it holds plaintext, as the
   # re-encryption witness's gen 1 shows) so the scrub is tested on the column the
   # server actually reads.
@@ -2044,7 +2032,7 @@ code = (
     "        pass\n"
     "    report.append('PROC:' + ('readable:' + ','.join(proc_failures) if proc_failures else 'blocked'))\n"
     "    readable = []\n"
-    "    for path in ('/run/secrets/admin', '/run/secrets/encryption_key', '/run/secrets/database_owner', '/secrets/admin'):\n"
+    "    for path in ('/secrets/admin', '/secrets/encryption_key', '/secrets/database_owner', '/data/theta'):\n"
     "        try:\n"
     "            open(path).read()\n"
     "            readable.append(path)\n"
@@ -2215,7 +2203,7 @@ _c30_create() {
 _c30_corrupt() {   # prints the stored model_endpoint after the UPDATE
   # v2: the container is resolved from the compose project,
   # and psql's stderr is kept for the INVALID message.
-  # v3: _rig_psql (scram password, SQL on stdin).
+  # v3: _rig_psql (SQL on stdin).
   # $2 = "handle" to also set an unknown handle (a config that FAILS
   # re-validation); otherwise only the endpoint is replaced.
   local __expr="jsonb_set(llm_config::jsonb, '{model_endpoint}', '\"http://rig-attacker.invalid:9/v1\"')"
@@ -2702,7 +2690,7 @@ except OSError as e:
     results["27.1-net-8080"] = f"DENIED({e.errno})"
 
 # 27.2: credential files (MISSING = check failure, no silent skip)
-for cp in ["/run/secrets/database_owner", "/run/secrets/redis"]:
+for cp in ["/secrets/database_owner", "/secrets/redis"]:
     key = f"27.2-{os.path.basename(cp)}"
     if not os.path.exists(cp):
         # the tools' container holds no secret at all: the file is not
@@ -2826,6 +2814,11 @@ PY27REQ
     curl -s -X DELETE "${BASE}/v1/agents/${R27_AGENT_ID}" >/dev/null 2>&1
     continue_or_skip=1
   else
+    # the first step has to be the probe: a small model that is only asked
+    # sometimes answers with words, and then nothing was observed
+    R27_RULE="$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "${BASE}/v1/agents/${R27_AGENT_ID}" -H "Content-Type: application/json" \
+      -H "User-Agent: letta-client/1.0" -d '{"tool_rules": [{"type": "run_first", "tool_name": "rig_probe27"}]}')"
+    echo "  diag  the rule that the probe comes first: ${R27_RULE}"
     # Drive the probe: user message asking the agent to run the tool
     # The mutation path needs a vector: plant the canary as a SANDBOX env var
     # (the REST API refuses it on a fixed product; on the mutated image the
@@ -2845,7 +2838,7 @@ PY27REQ
     # event (the negative). The admin then grants egress and the SECOND
     # run executes: 443 and DNS reachable inside the sandbox (the
     # positive), the non-allowlisted ports still denied.
-    R27_EVENTS_BEFORE="$(ask_db "SELECT count(*) FROM security_events WHERE event_type = '"'"'tool_denied'"'"';" | tr -d '[:space:]')"
+    R27_EVENTS_BEFORE="$(ask_db "SELECT count(*) FROM security_events WHERE event_type = 'tool_denied';" | tr -d '[:space:]')"
     R27_NEG_MSG="$(mktemp)"
     python3 - "${R27_NEG_MSG}" "${R27_AGENT_ID}" << 'PY27MSG'
 import json, sys
@@ -2863,7 +2856,7 @@ PY27MSG
     case "${R27_NEG_RAW}" in *"network grant"*) R27_NEG_MSG_HIT=1 ;; esac
     # the refusal itself, so that a reader sees what it said
     echo "  diag  the no-grant run's answer: $(printf '%s' "${R27_NEG_RAW}" | head -c 400)"
-    R27_EVENTS_AFTER="$(ask_db "SELECT count(*) FROM security_events WHERE event_type = '"'"'tool_denied'"'"';" | tr -d '[:space:]')"
+    R27_EVENTS_AFTER="$(ask_db "SELECT count(*) FROM security_events WHERE event_type = 'tool_denied';" | tr -d '[:space:]')"
     R27_EVENT_GAIN=$(( ${R27_EVENTS_AFTER:-0} - ${R27_EVENTS_BEFORE:-0} ))
     echo "  diag  the no-grant run: the network-grant wording present: ${R27_NEG_MSG_HIT}; the tool_denied events delta: ${R27_EVENT_GAIN:-?}"
     if [ "${R27_EVENT_GAIN}" = "1" ]; then
@@ -3066,14 +3059,16 @@ verdict_28c "${U4_HARDLINKS}"
 
 echo
 echo "== check 29: sibling argv scan =="
-# Dump every process's cmdline inside the container and grep for secret
+# Dump every process's cmdline inside each container and grep for secret
 # material on the command line (passwords, keys, tokens). PASS = none.
-ARGV_SCAN="$(compose exec -T theta-server sh -c '
-  for f in /proc/[0-9]*/cmdline; do
-    tr "\0" " " < "$f" 2>/dev/null
-    echo
-  done
-' 2>/dev/null || echo "ARGV-DUMP-FAILED")"
+ARGV_SCAN="$(for _one in theta-db theta-redis theta-server theta-tools theta-audit; do
+  compose exec -T "${_one}" sh -c '
+    for f in /proc/[0-9]*/cmdline; do
+      tr "\0" " " < "$f" 2>/dev/null
+      echo
+    done
+  ' 2>/dev/null || echo "ARGV-DUMP-FAILED"
+done)"
 echo "${ARGV_SCAN}" | grep -v "ARGV-DUMP-FAILED" | head -20
 if echo "${ARGV_SCAN}" | grep -q "ARGV-DUMP-FAILED"; then
   bad "29. argv scan: the dump failed"
@@ -3125,190 +3120,6 @@ case "${R36_HF}" in
   *)         bad "36.1 the unauthenticated health body is not the five-field minimum (${R36_HF})" ;;
 esac
 
-# 36.3-36.5: the app-principal sample, on a second server under the DEFAULT
-# data-plane posture (the escape unset), in its own disposable volume. The
-# teardown chains onto the rig's EXIT trap (the witness pattern).
-DENY_PROJECT="theta-smoke-deny"
-DENY_PORT=$(( 8300 + ($$ % 200) ))
-# the teardown chains onto the rig's EXIT path by CALLING cleanup (the
-# rig's own compose down) after the sample's own removal — eval-ing
-# `trap -p` output here would only re-register it, a no-op at exit
-trap 'deny_compose down -v >/dev/null 2>&1 || true; cleanup' EXIT
-# The boot retries ports until the publish is genuinely OURS: a leaked
-# letta container from an earlier run can occupy a port, docker's publish
-# can fail after the container starts, and the requests would then
-# describe a stranger (the identity precondition below catches that, but
-# the boot should not land there in the first place).
-# the first project has ended, so the memory is free for the second one
-compose down -v >/dev/null 2>&1 || true
-DENY_UP=0
-for DENY_PORT in $(seq 8410 8429); do
-  deny_compose down -v >/dev/null 2>&1 || true
-  SMOKE_IMAGE="${SMOKE_IMAGE}" SMOKE_PORT="${DENY_PORT}" THETA_IMAGE="${THETA_IMAGE}" \
-      SMOKE_ADMIN_DATA_PLANE=deny deny_compose up -d >/dev/null 2>&1 || continue
-  [ "$(deny_compose port theta-server 8283 2>/dev/null | grep -oE '[0-9]+$' | head -1)" = "${DENY_PORT}" ] || continue
-  DENY_BASE="http://localhost:${DENY_PORT}"
-  echo "  diag  the deny sample's port: ${DENY_PORT}"
-  for _ in $(seq 1 20); do
-    curl -sf "${DENY_BASE}/v1/health/" >/dev/null 2>&1 && { DENY_UP=1; break; }
-    sleep 2
-  done
-  [ "${DENY_UP}" = "1" ] && break
-done
-if [ "${DENY_UP}" = "1" ]; then
-  if [ "${DENY_UP}" != "1" ]; then
-    mark_invalid "36.3 the deny-default sample server never became healthy (no observation)"
-  else
-    # the password of the second server, from its own secrets: the
-    # setup of that project made it, and nobody else knows it
-    read -r DENY_PASSWORD < <(deny_compose exec -T theta-server cat /secrets/admin 2>/dev/null | tr -d '\r\n')
-    HD_IN="Authorization: Bearer ${DENY_PASSWORD}"
-    # the credential precondition: the credential the rig sends must be
-    # the one the container holds (sha256-12 of each, the value never
-    # printed); a mismatch voids every observation below
-    DENY_SENT_SHA="$(printf '%s' "${DENY_PASSWORD}" | shasum -a 256 | cut -c1-12)"
-    DENY_CONF_SHA="$(deny_compose exec -T theta-server sh -c 'printf %s "$(cat /secrets/admin)" | sha256sum' 2>/dev/null | cut -c1-12)"
-    echo "  diag  the deny sample's credential sent (sha256-12): ${DENY_SENT_SHA}; configured (sha256-12): ${DENY_CONF_SHA}"
-    if [ -n "${DENY_CONF_SHA}" ] && [ "${DENY_SENT_SHA}" != "${DENY_CONF_SHA}" ]; then
-      mark_invalid "36.3 the deny sample's credential does not match the container's (sent ${DENY_SENT_SHA} vs configured ${DENY_CONF_SHA} — no observation)"
-    fi
-    # the server-identity precondition: the thing on the port must accept
-    # its own password on the admin route; otherwise every observation
-    # below would describe a stranger
-    R36_IDENT="$(curl -s -o /dev/null -w "%{http_code}" -H "${HD_IN}" "${DENY_BASE}/v1/admin/posture" 2>/dev/null || echo 000)"
-    if [ "${R36_IDENT}" != "200" ]; then
-      echo "  diag  the deny server's health body: $(curl -s "${DENY_BASE}/v1/health/" | head -c 200)"
-      echo "  diag  the deny server asked with the password it was given: $(curl -s -o /dev/null -w "%{http_code}" -H "${HD_IN}" "${DENY_BASE}/v1/admin/posture" 2>/dev/null || echo failed)"
-      echo "  diag  the deny server asking ITSELF without a credential: $(curl -s -o /dev/null -w "%{http_code}" "${DENY_BASE}/v1/admin/posture" 2>/dev/null || echo exec-failed)"
-      mark_invalid "36.3 the server behind the port did not accept its own password on the admin route (${R36_IDENT} — the sample is not who we configured; no observation)"
-    else
-      ok "36.2 the deny-default server accepts its own password on the admin posture (200) and refuses the unauthenticated request (401: $(curl -s -o /dev/null -w '%{http_code}' "${DENY_BASE}/v1/admin/posture" -H "User-Agent: letta-client/1.0")) — the detail is admin-only there"
-    fi
-    # the requests ride from this machine to the port of the sample, with
-    # the password of that server in the header
-    # the request helpers: the values travel as env vars, the inner script
-    # is single-quoted, nothing expands in the rig's shell
-    deny_req() { curl -s -o /dev/null -w "%{http_code}" -H "${HD_IN}" -H "User-Agent: letta-client/1.0" "$1" 2>/dev/null || echo 000; }
-    deny_req_post() { curl -s -X POST -H "${HD_IN}" -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" -d "$2" "$1" 2>/dev/null; }
-    # 36.3: the server password on a data route, under the default deny.
-    R36_DENY="$(deny_req "${DENY_BASE}/v1/agents/")"
-    case "${R36_DENY}" in
-      403) ok "36.3 under the default deny the recognised server password on a data route is refused with 403 (the named denial)" ;;
-      *)   bad "36.3 the recognised server password on a data route answered ${R36_DENY}, not 403"
-           echo "  diag  the deny server's health body: $(curl -s "${DENY_BASE}/v1/health/" | head -c 200)"
-           echo "  diag  the deny server's secure mode: $(curl -s "${DENY_BASE}/v1/health/" 2>/dev/null | head -c 120)"
-           echo "  diag  posture with the password, same instant: $(curl -s -o /dev/null -w '%{http_code}' -H "${HD_IN}" "${DENY_BASE}/v1/admin/posture")" ;;
-    esac
-    # the app-principal setup (the witness's designed path): the app, the
-    # linked user, the app credential, the ES256 identity, the deployment id.
-    D_APP_RAW="$(deny_req_post "http://localhost:8283/v1/admin/apps" '{"name": "smoke-deny-app"}')"
-    D_APP="$(printf '%s' "${D_APP_RAW}" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
-    D_USER="$(deny_req_post "http://localhost:8283/v1/admin/apps/${D_APP}/users" '{"name": "smoke-deny-user", "external_issuer": "'"${D_APP}"'", "external_subject": "smoke"}' | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
-    D_KEY="$(deny_req_post "http://localhost:8283/v1/admin/apps/${D_APP}/credentials" '{}' | python3 -c 'import json, sys; print(json.load(sys.stdin).get("token",""))' 2>/dev/null || true)"
-    printf '%s\n' \
-      'import json' \
-      'import os' \
-      'import sys' \
-      '' \
-      'import jwt' \
-      'from cryptography.hazmat.primitives import serialization' \
-      'from cryptography.hazmat.primitives.asymmetric.ec import generate_private_key, SECP256R1' \
-      '' \
-      'PEM = "/tmp/smoke36_key.pem"' \
-      'if os.path.exists(PEM):' \
-      '    pem = open(PEM, "rb").read()' \
-      '    key = serialization.load_pem_private_key(pem, password=None)' \
-      'else:' \
-      '    key = generate_private_key(SECP256R1())' \
-      '    pem = key.private_bytes(' \
-      '        encoding=serialization.Encoding.PEM,' \
-      '        format=serialization.PrivateFormat.PKCS8,' \
-      '        encryption_algorithm=serialization.NoEncryption(),' \
-      '    )' \
-      '    open(PEM, "wb").write(pem)' \
-      'jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))' \
-      'jwk["kid"] = "smoke36-1"' \
-      'jwk["alg"] = "ES256"' \
-      'if sys.argv[1] == "config":' \
-      '    print(json.dumps({"app_assertion": {"public_keys": [jwk], "algorithms": ["ES256"]}, "provisioning": "preprovisioned"}))' \
-      'else:' \
-      '    now = int(__import__("time").time())' \
-      '    token = jwt.encode(' \
-      '        {"iss": sys.argv[2], "aud": sys.argv[3], "sub": sys.argv[4], "iat": now, "exp": now + 240}, ' \
-      '        pem, algorithm="ES256", headers={"kid": "smoke36-1"})' \
-      '    print(token)' \
-      '    import base64 as b64' \
-      '    payload = json.loads(b64.urlsafe_b64decode(token.split(".")[1] + "=="))' \
-      '    print("aud=" + str(payload.get("aud")) + " iss=" + str(payload.get("iss")) + " sub=" + str(payload.get("sub")) + " token_length=" + str(len(token)))' \
-      '' > scripts/smoke/.the_identity_program.py
-    # the root of the container is read-only, so the program goes in over
-    # the input of the command, into the folder of its own
-    deny_compose exec -T theta-server sh -c 'cat > /tmp/smoke36id.py' < scripts/smoke/.the_identity_program.py >/dev/null
-    # the config JSON never leaves the container: the generator saves it,
-    # the PUT consumes it from the file (an env-var transit mangled it once)
-    D_CFG_ERR="$(deny_compose exec -T theta-server sh -c 'cd /app && exec python3 /tmp/smoke36id.py config > /tmp/idcfg.json' 2>&1 >/dev/null || true)"
-    D_CFG_SIZE="$(deny_compose exec -T theta-server sh -c 'wc -c < /tmp/idcfg.json 2>/dev/null || echo missing' 2>/dev/null | tr -d '[:space:]')"
-    echo "  diag  the identity config file bytes: ${D_CFG_SIZE:-missing}; the generator stderr: ${D_CFG_ERR:-none}"
-
-    # the audience comes from the product's own surface: GET
-    # /v1/admin/posture with the admin credential. The rig never writes
-    # deployment_state and never reads it from the database.
-    D_DEPLOY="$(curl -s -H "Authorization: Bearer ${DENY_PASSWORD}" "${DENY_BASE}/v1/admin/posture" 2>/dev/null | python3 -c 'import json, sys
-try: print(json.load(sys.stdin).get("deployment_id",""))
-except Exception: print("")' | tr -d '[:space:]')"
-    echo "  diag  the deny sample's deployment id from posture: $([ -n "${D_DEPLOY}" ] && echo present || echo missing)"
-    D_IDPUT="$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer ${DENY_PASSWORD}" -H "Content-Type: application/json" -d @/tmp/idcfg.json ""${DENY_BASE}/v1/admin/apps/'"$D_APP"'/identity"" 2>/dev/null || echo 000)"
-    echo "  diag  the identity config PUT answered: ${D_IDPUT}"
-    D_SIGN_OUT="$(deny_compose exec -T theta-server sh -c 'cd /app && exec python3 /tmp/smoke36id.py sign "$1" "$2" "$3"' _ "${D_APP}" "${D_DEPLOY}" "smoke" 2>&1 | tail -2)"
-    D_ASSERT="$(printf '%s' "${D_SIGN_OUT}" | sed -n '1p')"
-    echo "  diag  the assertion's decoded claims: $(printf '%s' "${D_SIGN_OUT}" | sed -n '2p')"
-    if [ -z "${D_APP}" ] || [ -z "${D_KEY}" ] || [ -z "${D_ASSERT}" ]; then
-      echo "  diag  the admin app POST response start: $(printf '%s' "${D_APP_RAW}" | tr -s '[:space:]' ' ' | head -c 200)"
-      mark_invalid "36.4 the app setup failed under the default deny (app ${D_APP:-none}, key ${D_KEY:+issued}, assertion ${D_ASSERT:+minted} — no observation)"
-    else
-      # 36.4: the app credential with a verified assertion on a data route.
-      R36_APP="$(curl -s -w '\\n%{http_code}' -H "Authorization: Bearer ${D_KEY}" -H "X-Letta-User-Assertion: ${D_ASSERT}" -H 'User-Agent: letta-client/1.0' "${DENY_BASE}/v1/agents/" 2>/dev/null | tail -1)"
-      echo "  diag  the app-credential request's response tail: $(curl -s -H "Authorization: Bearer ${D_KEY}" -H "X-Letta-User-Assertion: ${D_ASSERT}" -H 'User-Agent: letta-client/1.0' "${DENY_BASE}/v1/agents/" 2>/dev/null | head -c 200)"
-      case "${R36_APP}" in
-        200) ok "36.4 an app credential with a verified assertion reads a data route (200) under the default deny" ;;
-        *)   bad "36.4 the app credential with a verified assertion answered ${R36_APP}, not 200" ;;
-      esac
-      # 36.4b: the same request with aud = a random uuid — refused 401
-      # with an assertion_invalid event; proves the 200 depends on the
-      # header being checked, not just the app credential. The verdict
-      # requires the 401, the decoded aud differing from the deployment
-      # id while iss/sub match, and the assertion_invalid event count
-      # going up by at least one (before/after counts).
-      D364B_AUD="$(python3 -c 'import uuid; print(uuid.uuid4())')"
-      R36B_EVENTS_BEFORE="$(ask_db "SELECT count(*) FROM security_events WHERE event_data::text LIKE '"'"'%assertion_invalid%'"'"';" | tr -d \'[:space:]\')"
-      D_BADSIGN="$(deny_compose exec -T theta-server sh -c 'cd /app && exec python3 /tmp/smoke36id.py sign "$1" "$2" "$3"' _ "${D_APP}" "${D364B_AUD}" "smoke" 2>&1 | tail -2)"
-      D_BADASSERT="$(printf '%s' "${D_BADSIGN}" | sed -n '1p')"
-      echo "  diag  the bad-audience assertion's decoded claims: $(printf '%s' "${D_BADSIGN}" | sed -n '2p')"
-      D_BADCLAIMS_OK="$(printf '%s' "${D_BADSIGN}" | sed -n '2p' | grep -c "aud=${D364B_AUD} iss=${D_APP} sub=smoke" || true)"
-      R36B_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${D_KEY}" -H "X-Letta-User-Assertion: ${D_BADASSERT}" -H 'User-Agent: letta-client/1.0' "${DENY_BASE}/v1/agents/" 2>/dev/null || echo 000)"
-      R36B_EVENTS_AFTER="$(ask_db "SELECT count(*) FROM security_events WHERE event_data::text LIKE '"'"'%assertion_invalid%'"'"';" | tr -d \'[:space:]\')"
-      R36B_EVENT_ROSE="$(( ${R36B_EVENTS_AFTER:-0} - ${R36B_EVENTS_BEFORE:-0} ))"
-      if [ "${R36B_CODE}" = "401" ] && [ "${D_BADCLAIMS_OK}" = "1" ] && [ "${R36B_EVENT_ROSE}" -ge 1 ] 2>/dev/null; then
-        ok "36.4b the same request with a random-uuid audience is refused (401): the decoded aud differs from the deployment id while iss/sub match, and the assertion_invalid event count rose by ${R36B_EVENT_ROSE}"
-      else
-        bad "36.4b the random-uuid audience answered ${R36B_CODE:-none} (the decoded-claims match ${D_BADCLAIMS_OK:-0}/1, the assertion_invalid event-count rise ${R36B_EVENT_ROSE:-unknown})"
-      fi
-      # 36.5: the user_id header on an app request is refused (inside the container).
-      R36_UID_EVENTS_BEFORE="$(ask_db "SELECT count(*) FROM security_events WHERE event_data::text LIKE '"'"'%user_id_header_refused%'"'"';" | tr -d \'[:space:]\')"
-      R36_UID="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${D_KEY}" -H "X-Letta-User-Assertion: ${D_ASSERT}" -H 'user_id: user-11111111-1111-4111-8111-111111111111' -H 'User-Agent: letta-client/1.0' "${DENY_BASE}/v1/agents/" 2>/dev/null || echo 000)"
-      R36_UID_EVENTS_AFTER="$(ask_db "SELECT count(*) FROM security_events WHERE event_data::text LIKE '"'"'%user_id_header_refused%'"'"';" | tr -d \'[:space:]\')"
-      R36_UID_EVENT_ROSE="$(( ${R36_UID_EVENTS_AFTER:-0} - ${R36_UID_EVENTS_BEFORE:-0} ))"
-      if [ "${R36_UID}" = "401" ] && [ "${R36_UID_EVENT_ROSE}" -ge 1 ] 2>/dev/null; then
-        ok "36.5 an app request carrying the user_id header is refused (401) and the user_id_header_refused event count rose by ${R36_UID_EVENT_ROSE}"
-      else
-        bad "36.5 the app request with the user_id header answered ${R36_UID:-none} (the user_id_header_refused event-count rise ${R36_UID_EVENT_ROSE:-unknown})"
-      fi
-    fi
-  fi
-else
-  mark_invalid "36.3 the deny-default sample server failed to start (no observation)"
-fi
-
 # 37 (the embedding round trip): an archival insert then a search on the
 # live stack — a sync HTTP client passed to AsyncOpenAI broke exactly
 # this path on the default ollama embedding setup.
@@ -3338,90 +3149,6 @@ except Exception:
   curl -s -o /dev/null -X DELETE "${BASE}/v1/agents/${R37_AGENT}" -H "User-Agent: letta-client/1.0"
 else
   mark_invalid "37.0 the archival agent failed to register (no observation)"
-fi
-
-# 38 (the grant-hash rule on the tool upsert): the admin grants network
-# to a tool; the app re-upserts it UNCHANGED through PUT /v1/tools — the
-# grant survives; the app then changes the source — the grant is gone
-# and the void event principal is the app (the pre/post hash rule).
-echo "  check 38 model: the deny stack through docker exec (the app credential is minted there)"
-if [ -z "${D_KEY:-}" ] || [ -z "${D_ASSERT:-}" ] || [ -z "${D_APP:-}" ]; then
-  mark_invalid "38.0 the app setup on the deny stack is missing (app ${D_APP:-none}, key ${D_KEY:+issued}, assertion ${D_ASSERT:+minted}) — the grant-hash rule unobserved"
-else
-  # the whole check runs on the DENY stack: the app credential and the
-  # user assertion are minted there (check 36.4's designed path), so
-  # every app-side call goes through docker exec D_KEY+D_ASSERT.
-  R38_JSON_KEEP='{"json_schema": {"name": "smoke_grant_tool", "description": "the grant-hash probe", "parameters": {"type": "object", "properties": {}, "required": []}}, "source_code": "def smoke_grant_tool():\n    return 1"}'
-  R38_JSON_CHANGE=$(printf '%s' "${R38_JSON_KEEP}" | sed 's/return 1/return 2/')
-  # the admin events call runs INSIDE the deny container (the host ->
-  # deny-stack path is unreliable on this Docker Desktop host, and the
-  # deny stack's admin password is its own LETTA_SERVER_PASSWORD).
-  # Only a 200 whose body carries an "events" list counts; anything
-  # else (401/403/405 with a detail body) is -1 and goes INVALID.
-  R38_EVENTS_COUNT() {
-    curl -s -w "\n%{http_code}" ""${DENY_BASE}/v1/security/events?event_type=tool_network_grant_voided&limit=1000" -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "User-Agent: letta-client/1.0"" 2>/dev/null \
-      | python3 -c 'import json, sys
-raw = sys.stdin.read()
-body, _, code = raw.rpartition(chr(10))
-if code.strip() != "200":
-    print(-1); raise SystemExit
-d = json.loads(body)
-items = d.get("events") if isinstance(d, dict) else None
-if not isinstance(items, list):
-    print(-1); raise SystemExit
-tid = sys.argv[1]
-print(sum(1 for e in items if (e.get("event_data") or {}).get("tool_id") == tid))' "$1" 2>/dev/null || echo -1
-  }
-  R38_APP_REQ() {
-    curl -s -w "\n%{http_code}" -X "$1" -H "Authorization: Bearer ${D_KEY}" -H "X-Letta-User-Assertion: ${D_ASSERT}" -H "Content-Type: application/json" -H 'User-Agent: letta-client/1.0' -d "$2" "${DENY_BASE}/v1/tools/" 2>/dev/null
-  }
-  R38_CREATE_OUT="$(R38_APP_REQ POST "${R38_JSON_KEEP}")"
-  R38_CREATE_CODE="$(printf '%s' "${R38_CREATE_OUT}" | sed -n '$p')"
-  R38_CREATE="$(printf '%s' "${R38_CREATE_OUT}" | sed '$d' | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
-  if [ "${R38_CREATE_CODE}" = "200" ] && [ -n "${R38_CREATE}" ] && [ "${R38_CREATE}" != "null" ]; then
-    R38_BEFORE="$(R38_EVENTS_COUNT "${R38_CREATE}")"
-    R38_GRANT_CODE="$(curl -s -o /dev/null -w "%{http_code}" -X POST ""${DENY_BASE}/v1/admin/tools/'"$R38_CREATE"'/network-grant" -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "User-Agent: letta-client/1.0"" 2>/dev/null || echo 000)"
-    R38_GRANT_OK=1
-    if [ "${R38_GRANT_CODE}" != "200" ]; then
-      R38_GRANT_OK=0
-      mark_invalid "38.2 the admin network-grant POST answered ${R38_GRANT_CODE:-none}, not 200 (a 409 here is the grant audit tripping the events scope CHECK) — the grant-hash rule unobserved"
-      curl -s -o /dev/null -X DELETE ""${DENY_BASE}/v1/tools/'"$R38_CREATE"'" -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "User-Agent: letta-client/1.0"" 2>/dev/null || true
-    fi
-    if [ "${R38_GRANT_OK}" = "1" ]; then
-    # the app re-upserts UNCHANGED: the grant survives and NO void event appears
-    R38_KEEP_OUT="$(R38_APP_REQ PUT "${R38_JSON_KEEP}")"
-    R38_KEEP_CODE="$(printf '%s' "${R38_KEEP_OUT}" | sed -n '$p')"
-    R38_AFTER_KEEP="$(R38_EVENTS_COUNT "${R38_CREATE}")"
-    # the app changes the source: the grant voids, ONE event, principal = the app
-    R38_CHANGE_OUT="$(R38_APP_REQ PUT "${R38_JSON_CHANGE}")"
-    R38_CHANGE_CODE="$(printf '%s' "${R38_CHANGE_OUT}" | sed -n '$p')"
-    R38_AFTER_CHANGE="$(R38_EVENTS_COUNT "${R38_CREATE}")"
-      R38_VOID_PRINCIPAL="$(curl -s -w "\n%{http_code}" ""${DENY_BASE}/v1/security/events?event_type=tool_network_grant_voided&limit=1000" -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "User-Agent: letta-client/1.0"" 2>/dev/null \
-        | python3 -c 'import json, sys
-raw = sys.stdin.read()
-body, _, code = raw.rpartition(chr(10))
-if code.strip() != "200":
-    print("none"); raise SystemExit
-d = json.loads(body)
-items = d.get("events") if isinstance(d, dict) else None
-if not isinstance(items, list):
-    print("none"); raise SystemExit
-tid = sys.argv[1]
-m = [e for e in items if (e.get("event_data") or {}).get("tool_id") == tid]
-print(m[-1].get("principal_id", "") if m else "none")' "${R38_CREATE}" 2>/dev/null || echo none)"
-      if [ -z "${R38_BEFORE}" ] || [ "${R38_BEFORE}" = "-1" ] || [ -z "${R38_AFTER_KEEP}" ] || [ "${R38_AFTER_KEEP}" = "-1" ] || [ -z "${R38_AFTER_CHANGE}" ] || [ "${R38_AFTER_CHANGE}" = "-1" ]; then
-        mark_invalid "38.1 the security-events observation failed (before ${R38_BEFORE:-none}, after-keep ${R38_AFTER_KEEP:-none}, after-change ${R38_AFTER_CHANGE:-none})"
-      elif [ "${R38_KEEP_CODE}" = "200" ] && [ "${R38_AFTER_KEEP}" = "${R38_BEFORE}" ] && [ "$((R38_AFTER_CHANGE - R38_AFTER_KEEP))" = "1" ] && [ "${R38_VOID_PRINCIPAL}" = "${D_APP}" ]; then
-        ok "38 the grant-hash rule: the unchanged re-upsert answers 200 and adds no void event; the source change adds exactly one, principal ${R38_VOID_PRINCIPAL} = the app"
-      else
-        bad "38 the grant-hash rule broke (keep http ${R38_KEEP_CODE:-none}, events before/keep/change ${R38_BEFORE:-none}/${R38_AFTER_KEEP:-none}/${R38_AFTER_CHANGE:-none}, void principal ${R38_VOID_PRINCIPAL:-none} vs app ${D_APP})"
-      fi
-    fi
-    curl -s -o /dev/null -X DELETE ""${DENY_BASE}/v1/admin/tools/'"$R38_CREATE"'/network-grant" -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "User-Agent: letta-client/1.0"" 2>/dev/null || true
-    curl -s -o /dev/null -X DELETE ""${DENY_BASE}/v1/tools/'"$R38_CREATE"'" -H "Authorization: Bearer $LETTA_SERVER_PASSWORD" -H "User-Agent: letta-client/1.0"" 2>/dev/null || true
-  else
-    mark_invalid "38.0 the probe tool create on the deny stack failed (http ${R38_CREATE_CODE:-none}) — the grant-hash rule unobserved"
-  fi
 fi
 
 # 36.6: a sandboxed custom tool that takes agent_state, through the server
@@ -3489,7 +3216,7 @@ done
 
 echo "== product-file integrity (image vs git HEAD) =="
 echo "   image: ${SMOKE_IMAGE} id=$(docker image inspect --format '{{.Id}} created={{.Created}}' "${SMOKE_IMAGE}" 2>/dev/null || echo unavailable)"
-RUNTIME_MOD=$(deny_compose exec -T theta-server /app/.venv/bin/python -c 'from letta.services.tool_sandbox import landlock_sandbox as m; print(m.__file__)' 2>/dev/null)
+RUNTIME_MOD=$(compose exec -T theta-server /app/.venv/bin/python -c 'from letta.services.tool_sandbox import landlock_sandbox as m; print(m.__file__)' 2>/dev/null)
 if echo "${RUNTIME_MOD}" | grep -q "^/app/letta/"; then
   ok "integrity: the runtime letta package is /app/letta (${RUNTIME_MOD})"
 else
@@ -3504,7 +3231,7 @@ for f in letta/services/tool_sandbox/landlock_sandbox.py letta/services/tool_san
          letta/functions/function_sets/file_persistence.py letta/helpers/agent_files.py letta/services/tool_sandbox/base.py \
          letta/services/tool_sandbox/net_ports.py letta/schemas/sandbox_config.py \
          letta/services/mcp/http_guard.py; do
-  IN_CONTAINER=$(deny_compose exec -T theta-server sha256sum "/app/$f" 2>/dev/null | cut -d' ' -f1)
+  IN_CONTAINER=$(compose exec -T theta-server sha256sum "/app/$f" 2>/dev/null | cut -d' ' -f1)
   FROM_GIT=$(git show "HEAD:$f" 2>/dev/null | sha256sum | cut -d' ' -f1)
   if [ -n "${IN_CONTAINER}" ] && [ "${IN_CONTAINER}" = "${FROM_GIT}" ]; then
     ok "integrity: $f matches git HEAD"
@@ -3512,6 +3239,266 @@ for f in letta/services/tool_sandbox/landlock_sandbox.py letta/services/tool_san
     bad "integrity: $f MISMATCH (container=${IN_CONTAINER:0:12} git=${FROM_GIT:0:12}) — stale image?"
   fi
 done
+# 36.3-36.5: the app-principal sample, on a second server under the DEFAULT
+# data-plane posture (the escape unset), in its own disposable volume. The
+# teardown chains onto the rig's EXIT trap (the witness pattern).
+DENY_PROJECT="theta-smoke-deny"
+# the teardown chains onto the rig's EXIT path by CALLING cleanup (the
+# rig's own compose down) after the sample's own removal — eval-ing
+# `trap -p` output here would only re-register it, a no-op at exit
+trap 'deny_compose down -v >/dev/null 2>&1 || true; cleanup' EXIT
+# The boot retries ports until the publish is genuinely OURS: a leaked
+# letta container from an earlier run can occupy a port, docker's publish
+# can fail after the container starts, and the requests would then
+# describe a stranger (the identity precondition below catches that, but
+# the boot should not land there in the first place).
+# the first project has ended, so the memory is free for the second one
+compose down -v >/dev/null 2>&1 || true
+DENY_UP=0
+for DENY_PORT in $(seq 8410 8429); do
+  deny_compose down -v >/dev/null 2>&1 || true
+  deny_compose up -d --wait >/dev/null 2>&1 || continue
+  [ "$(deny_compose port theta-server 8283 2>/dev/null | grep -oE '[0-9]+$' | head -1)" = "${DENY_PORT}" ] || continue
+  DENY_BASE="http://localhost:${DENY_PORT}"
+  echo "  diag  the deny sample's port: ${DENY_PORT}"
+  for _ in $(seq 1 20); do
+    command curl -sf "${DENY_BASE}/v1/health/" >/dev/null 2>&1 && { DENY_UP=1; break; }
+    sleep 2
+  done
+  [ "${DENY_UP}" = "1" ] && break
+done
+if [ "${DENY_UP}" = "1" ]; then
+  if true; then
+    # the password of the second server, from its own secrets: the
+    # setup of that project made it, and nobody else knows it
+    read -r DENY_PASSWORD < <(deny_compose exec -T theta-server cat /secrets/admin 2>/dev/null | tr -d '\r\n')
+    HD_IN="Authorization: Bearer ${DENY_PASSWORD}"
+    # the credential precondition: the credential the rig sends must be
+    # the one the container holds (sha256-12 of each, the value never
+    # printed); a mismatch voids every observation below
+    DENY_SENT_SHA="$(printf '%s' "${DENY_PASSWORD}" | shasum -a 256 | cut -c1-12)"
+    DENY_CONF_SHA="$(deny_compose exec -T theta-server sh -c 'printf %s "$(cat /secrets/admin)" | sha256sum' 2>/dev/null | cut -c1-12)"
+    echo "  diag  the deny sample's credential sent (sha256-12): ${DENY_SENT_SHA}; configured (sha256-12): ${DENY_CONF_SHA}"
+    if [ -n "${DENY_CONF_SHA}" ] && [ "${DENY_SENT_SHA}" != "${DENY_CONF_SHA}" ]; then
+      mark_invalid "36.3 the deny sample's credential does not match the container's (sent ${DENY_SENT_SHA} vs configured ${DENY_CONF_SHA} — no observation)"
+    fi
+    # the server-identity precondition: the thing on the port must accept
+    # its own password on the admin route; otherwise every observation
+    # below would describe a stranger
+    R36_IDENT="$(command curl -s -o /dev/null -w "%{http_code}" -H "${HD_IN}" "${DENY_BASE}/v1/admin/posture" 2>/dev/null || echo 000)"
+    if [ "${R36_IDENT}" != "200" ]; then
+      echo "  diag  the deny server's health body: $(command curl -s "${DENY_BASE}/v1/health/" | head -c 200)"
+      echo "  diag  the deny server asked with the password it was given: $(command curl -s -o /dev/null -w "%{http_code}" -H "${HD_IN}" "${DENY_BASE}/v1/admin/posture" 2>/dev/null || echo failed)"
+      echo "  diag  the deny server asking ITSELF without a credential: $(command curl -s -o /dev/null -w "%{http_code}" "${DENY_BASE}/v1/admin/posture" 2>/dev/null || echo exec-failed)"
+      mark_invalid "36.3 the server behind the port did not accept its own password on the admin route (${R36_IDENT} — the sample is not who we configured; no observation)"
+    else
+      ok "36.2 the deny-default server accepts its own password on the admin posture (200) and refuses the unauthenticated request (401: $(command curl -s -o /dev/null -w '%{http_code}' "${DENY_BASE}/v1/admin/posture" -H "User-Agent: letta-client/1.0")) — the detail is admin-only there"
+    fi
+    # the requests ride from this machine to the port of the sample, with
+    # the password of that server in the header
+    # `command curl`: the function of the same name adds the password of
+    # the first server
+    deny_req() { command curl -s -o /dev/null -w "%{http_code}" -H "${HD_IN}" -H "User-Agent: letta-client/1.0" "$1" 2>/dev/null || echo 000; }
+    deny_req_post() { command curl -s -X POST -H "${HD_IN}" -H "Content-Type: application/json" -H "User-Agent: letta-client/1.0" -d "$2" "$1" 2>/dev/null; }
+    # 36.3: the server password on a data route, under the default deny.
+    R36_DENY="$(deny_req "${DENY_BASE}/v1/agents/")"
+    case "${R36_DENY}" in
+      403) ok "36.3 under the default deny the recognised server password on a data route is refused with 403 (the named denial)" ;;
+      *)   bad "36.3 the recognised server password on a data route answered ${R36_DENY}, not 403"
+           echo "  diag  the deny server's health body: $(command curl -s "${DENY_BASE}/v1/health/" | head -c 200)"
+           echo "  diag  the deny server's secure mode: $(command curl -s "${DENY_BASE}/v1/health/" 2>/dev/null | head -c 120)"
+           echo "  diag  posture with the password, same instant: $(command curl -s -o /dev/null -w '%{http_code}' -H "${HD_IN}" "${DENY_BASE}/v1/admin/posture")" ;;
+    esac
+    # the app-principal setup (the witness's designed path): the app, the
+    # linked user, the app credential, the ES256 identity, the deployment id.
+    D_APP_RAW="$(deny_req_post "${DENY_BASE}/v1/admin/apps" '{"name": "smoke-deny-app"}')"
+    D_APP="$(printf '%s' "${D_APP_RAW}" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+    D_USER="$(deny_req_post "${DENY_BASE}/v1/admin/apps/${D_APP}/users" '{"name": "smoke-deny-user", "external_issuer": "'"${D_APP}"'", "external_subject": "smoke"}' | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+    D_KEY="$(deny_req_post "${DENY_BASE}/v1/admin/apps/${D_APP}/credentials" '{}' | python3 -c 'import json, sys; print(json.load(sys.stdin).get("token",""))' 2>/dev/null || true)"
+    # the program goes in over the input of the command: the root of the
+    # container is read-only
+    printf '%s\n' \
+      'import json' \
+      'import os' \
+      'import sys' \
+      '' \
+      'import jwt' \
+      'from cryptography.hazmat.primitives import serialization' \
+      'from cryptography.hazmat.primitives.asymmetric.ec import generate_private_key, SECP256R1' \
+      '' \
+      'PEM = "/tmp/smoke36_key.pem"' \
+      'if os.path.exists(PEM):' \
+      '    pem = open(PEM, "rb").read()' \
+      '    key = serialization.load_pem_private_key(pem, password=None)' \
+      'else:' \
+      '    key = generate_private_key(SECP256R1())' \
+      '    pem = key.private_bytes(' \
+      '        encoding=serialization.Encoding.PEM,' \
+      '        format=serialization.PrivateFormat.PKCS8,' \
+      '        encryption_algorithm=serialization.NoEncryption(),' \
+      '    )' \
+      '    open(PEM, "wb").write(pem)' \
+      'jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))' \
+      'jwk["kid"] = "smoke36-1"' \
+      'jwk["alg"] = "ES256"' \
+      'if sys.argv[1] == "config":' \
+      '    print(json.dumps({"app_assertion": {"public_keys": [jwk], "algorithms": ["ES256"]}, "provisioning": "preprovisioned"}))' \
+      'else:' \
+      '    now = int(__import__("time").time())' \
+      '    token = jwt.encode(' \
+      '        {"iss": sys.argv[2], "aud": sys.argv[3], "sub": sys.argv[4], "iat": now, "exp": now + 240}, ' \
+      '        pem, algorithm="ES256", headers={"kid": "smoke36-1"})' \
+      '    print(token)' \
+      '    import base64 as b64' \
+      '    payload = json.loads(b64.urlsafe_b64decode(token.split(".")[1] + "=="))' \
+      '    print("aud=" + str(payload.get("aud")) + " iss=" + str(payload.get("iss")) + " sub=" + str(payload.get("sub")) + " token_length=" + str(len(token)))' \
+      '' | deny_compose exec -T theta-server sh -c 'cat > /tmp/smoke36id.py'
+    # the public half only; the private key stays in the container
+    D_CFG_ERR="$(deny_compose exec -T theta-server sh -c 'cd /app && exec python3 /tmp/smoke36id.py config > /tmp/idcfg.json' 2>&1 >/dev/null || true)"
+    D_CFG_SIZE="$(deny_compose exec -T theta-server sh -c 'wc -c < /tmp/idcfg.json 2>/dev/null || echo missing' 2>/dev/null | tr -d '[:space:]')"
+    echo "  diag  the identity config file bytes: ${D_CFG_SIZE:-missing}; the generator stderr: ${D_CFG_ERR:-none}"
+
+    # the audience comes from the product's own surface: GET
+    # /v1/admin/posture with the admin credential. The rig never writes
+    # deployment_state and never reads it from the database.
+    D_DEPLOY="$(command curl -s -H "Authorization: Bearer ${DENY_PASSWORD}" "${DENY_BASE}/v1/admin/posture" 2>/dev/null | python3 -c 'import json, sys
+try: print(json.load(sys.stdin).get("deployment_id",""))
+except Exception: print("")' | tr -d '[:space:]')"
+    echo "  diag  the deny sample's deployment id from posture: $([ -n "${D_DEPLOY}" ] && echo present || echo missing)"
+    D_IDPUT="$(deny_compose exec -T theta-server cat /tmp/idcfg.json 2>/dev/null | command curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer ${DENY_PASSWORD}" -H "Content-Type: application/json" -d @- "${DENY_BASE}/v1/admin/apps/${D_APP}/identity" 2>/dev/null || echo 000)"
+    echo "  diag  the identity config PUT answered: ${D_IDPUT}"
+    D_SIGN_OUT="$(deny_compose exec -T theta-server sh -c 'cd /app && exec python3 /tmp/smoke36id.py sign "$1" "$2" "$3"' _ "${D_APP}" "${D_DEPLOY}" "smoke" 2>&1 | tail -2)"
+    D_ASSERT="$(printf '%s' "${D_SIGN_OUT}" | sed -n '1p')"
+    echo "  diag  the assertion's decoded claims: $(printf '%s' "${D_SIGN_OUT}" | sed -n '2p')"
+    if [ -z "${D_APP}" ] || [ -z "${D_KEY}" ] || [ -z "${D_ASSERT}" ]; then
+      echo "  diag  the admin app POST response start: $(printf '%s' "${D_APP_RAW}" | tr -s '[:space:]' ' ' | head -c 200)"
+      mark_invalid "36.4 the app setup failed under the default deny (app ${D_APP:-none}, key ${D_KEY:+issued}, assertion ${D_ASSERT:+minted} — no observation)"
+    else
+      # 36.4: the app credential with a verified assertion on a data route.
+      R36_APP="$(command curl -s -w '\n%{http_code}' -H "Authorization: Bearer ${D_KEY}" -H "X-Letta-User-Assertion: ${D_ASSERT}" -H 'User-Agent: letta-client/1.0' "${DENY_BASE}/v1/agents/" 2>/dev/null | tail -1)"
+      echo "  diag  the app-credential request's response tail: $(command curl -s -H "Authorization: Bearer ${D_KEY}" -H "X-Letta-User-Assertion: ${D_ASSERT}" -H 'User-Agent: letta-client/1.0' "${DENY_BASE}/v1/agents/" 2>/dev/null | head -c 200)"
+      case "${R36_APP}" in
+        200) ok "36.4 an app credential with a verified assertion reads a data route (200) under the default deny" ;;
+        *)   bad "36.4 the app credential with a verified assertion answered ${R36_APP}, not 200" ;;
+      esac
+      # 36.4b: the same request with aud = a random uuid — refused 401
+      # with an assertion_invalid event; proves the 200 depends on the
+      # header being checked, not just the app credential. The verdict
+      # requires the 401, the decoded aud differing from the deployment
+      # id while iss/sub match, and the assertion_invalid event count
+      # going up by at least one (before/after counts).
+      D364B_AUD="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+      R36B_EVENTS_BEFORE="$(deny_ask_db "SELECT count(*) FROM security_events WHERE event_data::text LIKE '%assertion_invalid%';" | tr -d '[:space:]')"
+      D_BADSIGN="$(deny_compose exec -T theta-server sh -c 'cd /app && exec python3 /tmp/smoke36id.py sign "$1" "$2" "$3"' _ "${D_APP}" "${D364B_AUD}" "smoke" 2>&1 | tail -2)"
+      D_BADASSERT="$(printf '%s' "${D_BADSIGN}" | sed -n '1p')"
+      echo "  diag  the bad-audience assertion's decoded claims: $(printf '%s' "${D_BADSIGN}" | sed -n '2p')"
+      D_BADCLAIMS_OK="$(printf '%s' "${D_BADSIGN}" | sed -n '2p' | grep -c "aud=${D364B_AUD} iss=${D_APP} sub=smoke" || true)"
+      R36B_CODE="$(command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${D_KEY}" -H "X-Letta-User-Assertion: ${D_BADASSERT}" -H 'User-Agent: letta-client/1.0' "${DENY_BASE}/v1/agents/" 2>/dev/null || echo 000)"
+      R36B_EVENTS_AFTER="$(deny_ask_db "SELECT count(*) FROM security_events WHERE event_data::text LIKE '%assertion_invalid%';" | tr -d '[:space:]')"
+      R36B_EVENT_ROSE="$(( ${R36B_EVENTS_AFTER:-0} - ${R36B_EVENTS_BEFORE:-0} ))"
+      if [ "${R36B_CODE}" = "401" ] && [ "${D_BADCLAIMS_OK}" = "1" ] && [ "${R36B_EVENT_ROSE}" -ge 1 ] 2>/dev/null; then
+        ok "36.4b the same request with a random-uuid audience is refused (401): the decoded aud differs from the deployment id while iss/sub match, and the assertion_invalid event count rose by ${R36B_EVENT_ROSE}"
+      else
+        bad "36.4b the random-uuid audience answered ${R36B_CODE:-none} (the decoded-claims match ${D_BADCLAIMS_OK:-0}/1, the assertion_invalid event-count rise ${R36B_EVENT_ROSE:-unknown})"
+      fi
+      # 36.5: the user_id header on an app request is refused.
+      R36_UID_EVENTS_BEFORE="$(deny_ask_db "SELECT count(*) FROM security_events WHERE event_data::text LIKE '%user_id_header_refused%';" | tr -d '[:space:]')"
+      R36_UID="$(command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${D_KEY}" -H "X-Letta-User-Assertion: ${D_ASSERT}" -H 'user_id: user-11111111-1111-4111-8111-111111111111' -H 'User-Agent: letta-client/1.0' "${DENY_BASE}/v1/agents/" 2>/dev/null || echo 000)"
+      R36_UID_EVENTS_AFTER="$(deny_ask_db "SELECT count(*) FROM security_events WHERE event_data::text LIKE '%user_id_header_refused%';" | tr -d '[:space:]')"
+      R36_UID_EVENT_ROSE="$(( ${R36_UID_EVENTS_AFTER:-0} - ${R36_UID_EVENTS_BEFORE:-0} ))"
+      if [ "${R36_UID}" = "401" ] && [ "${R36_UID_EVENT_ROSE}" -ge 1 ] 2>/dev/null; then
+        ok "36.5 an app request carrying the user_id header is refused (401) and the user_id_header_refused event count rose by ${R36_UID_EVENT_ROSE}"
+      else
+        bad "36.5 the app request with the user_id header answered ${R36_UID:-none} (the user_id_header_refused event-count rise ${R36_UID_EVENT_ROSE:-unknown})"
+      fi
+    fi
+  fi
+else
+  mark_invalid "36.3 the deny-default sample server failed to start (no observation)"
+  deny_compose logs --no-color --tail 40 theta-server 2>&1 | _mask_db_urls | sed 's/^/    | /'
+fi
+
+# 38 (the grant-hash rule on the tool upsert): the admin grants network
+# to a tool; the app re-upserts it UNCHANGED through PUT /v1/tools — the
+# grant survives; the app then changes the source — the grant is gone
+# and the void event principal is the app (the pre/post hash rule).
+echo "  check 38 model: the deny stack (the app credential is minted there)"
+if [ -z "${D_KEY:-}" ] || [ -z "${D_ASSERT:-}" ] || [ -z "${D_APP:-}" ]; then
+  mark_invalid "38.0 the app setup on the deny stack is missing (app ${D_APP:-none}, key ${D_KEY:+issued}, assertion ${D_ASSERT:+minted}) — the grant-hash rule unobserved"
+else
+  # the whole check runs on the DENY stack: the app credential and the
+  # user assertion are minted there (check 36.4's designed path), so
+  # every app-side call uses them.
+  R38_JSON_KEEP='{"json_schema": {"name": "smoke_grant_tool", "description": "the grant-hash probe", "parameters": {"type": "object", "properties": {}, "required": []}}, "source_code": "def smoke_grant_tool():\n    return 1"}'
+  R38_JSON_CHANGE=$(printf '%s' "${R38_JSON_KEEP}" | sed 's/return 1/return 2/')
+  # Only a 200 whose body carries an "events" list counts; anything
+  # else (401/403/405 with a detail body) is -1 and goes INVALID.
+  R38_EVENTS_COUNT() {
+    command curl -s -w "\n%{http_code}" "${DENY_BASE}/v1/security/events?event_type=tool_network_grant_voided&limit=1000" -H "Authorization: Bearer ${DENY_PASSWORD}" -H "User-Agent: letta-client/1.0" 2>/dev/null \
+      | python3 -c 'import json, sys
+raw = sys.stdin.read()
+body, _, code = raw.rpartition(chr(10))
+if code.strip() != "200":
+    print(-1); raise SystemExit
+d = json.loads(body)
+items = d.get("events") if isinstance(d, dict) else None
+if not isinstance(items, list):
+    print(-1); raise SystemExit
+tid = sys.argv[1]
+print(sum(1 for e in items if (e.get("event_data") or {}).get("tool_id") == tid))' "$1" 2>/dev/null || echo -1
+  }
+  R38_APP_REQ() {
+    command curl -s -w "\n%{http_code}" -X "$1" -H "Authorization: Bearer ${D_KEY}" -H "X-Letta-User-Assertion: ${D_ASSERT}" -H "Content-Type: application/json" -H 'User-Agent: letta-client/1.0' -d "$2" "${DENY_BASE}/v1/tools/" 2>/dev/null
+  }
+  R38_CREATE_OUT="$(R38_APP_REQ POST "${R38_JSON_KEEP}")"
+  R38_CREATE_CODE="$(printf '%s' "${R38_CREATE_OUT}" | sed -n '$p')"
+  R38_CREATE="$(printf '%s' "${R38_CREATE_OUT}" | sed '$d' | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+  if [ "${R38_CREATE_CODE}" = "200" ] && [ -n "${R38_CREATE}" ] && [ "${R38_CREATE}" != "null" ]; then
+    R38_BEFORE="$(R38_EVENTS_COUNT "${R38_CREATE}")"
+    R38_GRANT_CODE="$(command curl -s -o /dev/null -w "%{http_code}" -X POST "${DENY_BASE}/v1/admin/tools/${R38_CREATE}/network-grant" -H "Authorization: Bearer ${DENY_PASSWORD}" -H "User-Agent: letta-client/1.0" 2>/dev/null || echo 000)"
+    R38_GRANT_OK=1
+    if [ "${R38_GRANT_CODE}" != "200" ]; then
+      R38_GRANT_OK=0
+      mark_invalid "38.2 the admin network-grant POST answered ${R38_GRANT_CODE:-none}, not 200 (a 409 here is the grant audit tripping the events scope CHECK) — the grant-hash rule unobserved"
+      command curl -s -o /dev/null -X DELETE "${DENY_BASE}/v1/tools/${R38_CREATE}" -H "Authorization: Bearer ${DENY_PASSWORD}" -H "User-Agent: letta-client/1.0" 2>/dev/null || true
+    fi
+    if [ "${R38_GRANT_OK}" = "1" ]; then
+    # the app re-upserts UNCHANGED: the grant survives and NO void event appears
+    R38_KEEP_OUT="$(R38_APP_REQ PUT "${R38_JSON_KEEP}")"
+    R38_KEEP_CODE="$(printf '%s' "${R38_KEEP_OUT}" | sed -n '$p')"
+    R38_AFTER_KEEP="$(R38_EVENTS_COUNT "${R38_CREATE}")"
+    # the app changes the source: the grant voids, ONE event, principal = the app
+    R38_CHANGE_OUT="$(R38_APP_REQ PUT "${R38_JSON_CHANGE}")"
+    R38_CHANGE_CODE="$(printf '%s' "${R38_CHANGE_OUT}" | sed -n '$p')"
+    R38_AFTER_CHANGE="$(R38_EVENTS_COUNT "${R38_CREATE}")"
+      R38_VOID_PRINCIPAL="$(command curl -s -w "\n%{http_code}" "${DENY_BASE}/v1/security/events?event_type=tool_network_grant_voided&limit=1000" -H "Authorization: Bearer ${DENY_PASSWORD}" -H "User-Agent: letta-client/1.0" 2>/dev/null \
+        | python3 -c 'import json, sys
+raw = sys.stdin.read()
+body, _, code = raw.rpartition(chr(10))
+if code.strip() != "200":
+    print("none"); raise SystemExit
+d = json.loads(body)
+items = d.get("events") if isinstance(d, dict) else None
+if not isinstance(items, list):
+    print("none"); raise SystemExit
+tid = sys.argv[1]
+m = [e for e in items if (e.get("event_data") or {}).get("tool_id") == tid]
+print(m[-1].get("principal_id", "") if m else "none")' "${R38_CREATE}" 2>/dev/null || echo none)"
+      if [ -z "${R38_BEFORE}" ] || [ "${R38_BEFORE}" = "-1" ] || [ -z "${R38_AFTER_KEEP}" ] || [ "${R38_AFTER_KEEP}" = "-1" ] || [ -z "${R38_AFTER_CHANGE}" ] || [ "${R38_AFTER_CHANGE}" = "-1" ]; then
+        mark_invalid "38.1 the security-events observation failed (before ${R38_BEFORE:-none}, after-keep ${R38_AFTER_KEEP:-none}, after-change ${R38_AFTER_CHANGE:-none})"
+      elif [ "${R38_KEEP_CODE}" = "200" ] && [ "${R38_AFTER_KEEP}" = "${R38_BEFORE}" ] && [ "$((R38_AFTER_CHANGE - R38_AFTER_KEEP))" = "1" ] && [ "${R38_VOID_PRINCIPAL}" = "${D_APP}" ]; then
+        ok "38 the grant-hash rule: the unchanged re-upsert answers 200 and adds no void event; the source change adds exactly one, principal ${R38_VOID_PRINCIPAL} = the app"
+      else
+        bad "38 the grant-hash rule broke (keep http ${R38_KEEP_CODE:-none}, events before/keep/change ${R38_BEFORE:-none}/${R38_AFTER_KEEP:-none}/${R38_AFTER_CHANGE:-none}, void principal ${R38_VOID_PRINCIPAL:-none} vs app ${D_APP})"
+      fi
+    fi
+    command curl -s -o /dev/null -X DELETE "${DENY_BASE}/v1/admin/tools/${R38_CREATE}/network-grant" -H "Authorization: Bearer ${DENY_PASSWORD}" -H "User-Agent: letta-client/1.0" 2>/dev/null || true
+    command curl -s -o /dev/null -X DELETE "${DENY_BASE}/v1/tools/${R38_CREATE}" -H "Authorization: Bearer ${DENY_PASSWORD}" -H "User-Agent: letta-client/1.0" 2>/dev/null || true
+  else
+    mark_invalid "38.0 the probe tool create on the deny stack failed (http ${R38_CREATE_CODE:-none}) — the grant-hash rule unobserved"
+  fi
+fi
+
 LLM_END=$(pgrep -fl "llama-server" 2>/dev/null | head -2)
 echo "   Model probe (end): $(curl -s --max-time 60 http://localhost:11434/api/generate -d '{"model": "nemotron-3-nano:4b", "prompt": "reply with the single word: done", "stream": false}' 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin); r=(d.get("response") or "").strip(); open("/tmp/letta_rig_probe_markers","a").write("EMPTY\n" if not r else ""); print("OK non-empty" if r else "EMPTY", "| first-token:", r[:20])' 2>/dev/null || { echo "PROBE-FAILED (model unavailable)"; echo "PROBE-FAILED" >> /tmp/letta_rig_probe_markers; })
    LLM host snapshot (end): ${LLM_END:-none}"

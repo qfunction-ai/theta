@@ -147,15 +147,12 @@ def test_31b_no_alembic_line_is_invalid():
 # ------------------------------------------------------------------ check 31 wiring
 
 
-def test_check31_builds_the_uri_inside_the_container():
+def test_check31_runs_where_the_owner_of_the_database_is():
+    """Its container reads the password from a file, so no address with a password is built anywhere."""
     text = _rig()
-    block = text[text.index('echo "== check 31:'):text.index("verdict_31b \"$(docker compose")]
-    assert "exec -T letta sh -c" in block
-    # the sh -c script is single-quoted, so $(cat ...pg_password) runs inside the container, not in the rig
-    m = re.search(r"sh -c \\\n\s*'([^']*)'", block)
-    assert m, block
-    assert "$(cat \"${LETTA_DIR:-/data/letta}/pg_password\"" in m.group(1) and "exec alembic check" in m.group(1)
-    assert "unset R31_OUT" in block
+    block = text[text.index('echo "== check 31:') : text.index("# ---", text.index('echo "== check 31:'))]
+    assert "compose run --rm -T --entrypoint sh theta-migrate" in block and "exec alembic check" in block
+    assert "://" not in block and "unset R31_OUT" in block
 
 
 def test_no_single_quoted_credential_headers_in_sh_c():

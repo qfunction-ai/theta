@@ -21,8 +21,8 @@ services:
       OLLAMA_BASE_URL: http://host.docker.internal:11434/v1
       # The rig calls data routes with the server password; allow keeps
       # that evidence working until the rig moves to app credentials.
-      # The second project says deny, so that the data plane is under the
-      # default - which is what checks 36.3 to 36.5 need.
+      # The second project says deny, which is the default: checks 36.2 to
+      # 36.5 and 38 need it.
       LETTA_ADMIN_DATA_PLANE: ${SMOKE_ADMIN_DATA_PLANE-allow}
       # A live-looking vLLM credential the server holds.
       # VLLM_API_BASE is unreachable on purpose so nothing is ever called.
