@@ -166,10 +166,11 @@ def test_post_refuses_without_prompt_model(tmp_path, stubs, tree):
     assert not ran and gh == []
 
 
-def test_post_upg_refuses_without_new_image(tmp_path, stubs, tree):
+def test_post_refuses_a_kind_that_is_not_there(tmp_path, stubs, tree):
+    """The upgrade of the single container is gone, and so is that kind."""
     r, gh, ran = _run_post(tmp_path, stubs, tree, kind="upg", GH_TOKEN="t0", EVIDENCE_ISSUE="7", OLD_IMAGE="img:old")
-    assert r.returncode == 4, r.stdout + r.stderr
-    assert "NEW_IMAGE" in r.stderr
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "usage:" in r.stderr, r.stderr
     assert not ran and gh == []
 
 

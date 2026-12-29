@@ -770,21 +770,28 @@ chmod -R u+w "$VOLUMES"; exit $code
 def test_the_backup_commands_do_what_they_say(world, tmp_path):  # noqa: F811
     """Taken from the page and run: the marker is in the archive and not in the live folder, and the key is in its own archive only."""
     page = (ROOT / "docs/backup-restore.md").read_text()
-    part = page[page.index("## Internal Postgres") : page.index("## External Postgres")]
+    part = page[page.index("## Back up the keys separately") : page.index("## External Postgres")]
     block = next(b for b in re.findall(r"```bash\n(.*?)```", part, re.S) if "tar czf" in b and "keys.tgz" in b)
     volumes, here, tools = tmp_path / "volumes", tmp_path / "here", tmp_path / "tools"
-    data, database = volumes / "data-volume", volumes / "pgdata-volume"
-    (data / "keys").mkdir(parents=True)
-    (data / "keys/encryption_key").write_text("the-key")
-    (data / "server_password").write_text("x")
+    keys, database = volumes / "keys-volume", volumes / "database-volume"
+    state, agents = volumes / "state-volume", volumes / "agent-files-volume"
+    keys.mkdir(parents=True)
+    (keys / "encryption_key").write_text("the-key")
+    (keys / "admin").write_text("x")
     database.mkdir()
     (database / "PG_VERSION").write_text("17")
+    state.mkdir()
+    (state / "server_password").write_text("x")
+    agents.mkdir()
+    (agents / "notes.txt").write_text("a note")
     here.mkdir()
     tools.mkdir()
     (tools / "docker").write_text(FAKE_DOCKER)
     (tools / "docker").chmod(0o755)
     before = sorted(str(p.relative_to(volumes)) for p in volumes.rglob("*"))
-    block = block.replace("<data-volume>", "data-volume").replace("<pgdata-volume>", "pgdata-volume").replace("<image>", "image")
+    block = block.replace("<keys-volume>", "keys-volume").replace("<database-volume>", "database-volume")
+    block = block.replace("<state-volume>", "state-volume").replace("<agent-files-volume>", "agent-files-volume")
+    block = block.replace("<image>", "image")
     ran = subprocess.run(
         ["bash", "-e", "-c", block],
         cwd=here,
@@ -797,12 +804,12 @@ def test_the_backup_commands_do_what_they_say(world, tmp_path):  # noqa: F811
     assert sorted(str(p.relative_to(volumes)) for p in volumes.rglob("*")) == before, "the live folders are as they were"
     inside = {a.name: [n.removeprefix("./") for n in tarfile.open(a).getnames()] for a in here.glob("*.t*gz")}
     assert not [p for p in here.iterdir() if p.name not in inside], "nothing else is left lying there"
-    with_key = [n for n, names in inside.items() if any(x.startswith("keys") for x in names)]
+    with_key = [n for n, names in inside.items() if any(x.startswith("encryption_key") for x in names)]
     assert with_key == ["keys.tgz"], inside
     with_marker = [n for n, names in inside.items() if MARKER in names]
     assert len(with_marker) == 1 and "server_password" in inside[with_marker[0]], inside
     assert len([n for n, names in inside.items() if "server_password" in names]) == 1, (
-        "one archive of the data, not two of which one has no marker"
+        "one archive of the state, not two of which one has no marker"
     )
 
     # and the server finds it there

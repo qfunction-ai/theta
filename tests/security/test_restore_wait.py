@@ -771,7 +771,7 @@ def test_the_server_checks_before_anything_else_runs():
 def test_the_instructions_put_the_marker_into_the_archive_only():
     page = (Path(__file__).parents[2] / "docs/backup-restore.md").read_text()
     assert COMMAND in page and "theta deployment mark-restored" in page and "LETTA_CONFIRM_AFTER_LONG_STOP" in page
-    archive = page[page.index("## Internal Postgres") : page.index("## External Postgres")]
+    archive = page[page.index("## Back up the keys separately") : page.index("## External Postgres")]
     assert MARKER in archive and ":/v:ro" in archive, "the live folder stays read-only during a backup"
 
 
