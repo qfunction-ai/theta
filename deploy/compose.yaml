@@ -1,0 +1,335 @@
+# The containers of Theta.
+#
+# Seven of them, each with a user of its own, only the networks it needs
+# and only the secrets it needs. A product runs this file unchanged,
+# beside its own or with `include` - so every name in it begins with
+# `theta-`, and there is no name that another file could use.
+#
+# The passwords and the keys are made by the first container, at each
+# start. Nothing here has to be set: `docker compose up` works at once.
+# The folder of the secrets is THETA_SECRETS_FOLDER, and nobody has to
+# set it: the default is the right one.
+#
+# The networks:
+#   theta-data  the database, Redis and the processes that talk to them.
+#              It is internal and isolated, so nothing in it reaches the
+#              machine.
+#   theta-api   the way for a product to the server, and for nothing else.
+#   theta-out   the way out of the machine, for the server and nobody else.
+#   theta-tools the way to the container that runs the tools.
+
+services:
+  # The passwords and the keys, made once at each start. It is root, and
+  # it may do nothing but change the owner of a file.
+  theta-setup:
+    image: ${THETA_IMAGE:-ghcr.io/qfunction-ai/theta:0.16.45}
+    user: "0:0"
+    command: ["python", "/app/letta/bin/setup_secrets.py"]
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    mem_limit: 256m
+    pids_limit: 64
+    environment:
+      THETA_UIDS: '{"server": 21001, "audit": 21002, "migrate": 21003, "database": 999, "redis": 999}'
+      THETA_SECRETS: ${THETA_SECRETS_FOLDER:-/secrets}
+      LETTA_DIR: /tmp/letta
+      PYTHONPATH: /app
+    volumes:
+      - theta-keys:/secrets/keys
+      - theta-secrets-server:/secrets/server
+      - theta-secrets-migrate:/secrets/migrate
+      - theta-secrets-audit:/secrets/audit
+      - theta-secrets-database:/secrets/database
+      - theta-secrets-redis:/secrets/redis
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  # The database, with pgvector.
+  theta-db:
+    image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+    user: "999:999"
+    networks: [theta-data]
+    depends_on:
+      theta-setup:
+        condition: service_completed_successfully
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    mem_limit: 2g
+    pids_limit: 256
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-theta}
+      POSTGRES_DB: ${POSTGRES_DB:-theta}
+      POSTGRES_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/run/secrets}/database_owner
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - theta-database:/var/lib/postgresql/data
+      - theta-secrets-database:/run/secrets:ro
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /var/run/postgresql:size=16m,mode=1777
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  # The cache. The password comes through its input.
+  theta-redis:
+    image: valkey/valkey:8.1.1@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0
+    user: "999:999"
+    networks: [theta-data]
+    depends_on:
+      theta-setup:
+        condition: service_completed_successfully
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    mem_limit: 512m
+    pids_limit: 128
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - exec valkey-server --requirepass "$$(cat /run/secrets/redis)" --save '' --appendonly no
+    volumes:
+      - theta-secrets-redis:/run/secrets:ro
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli -a \"$$(cat /run/secrets/redis)\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  # The migration of the database, once at each start.
+  theta-migrate:
+    image: ${THETA_IMAGE:-ghcr.io/qfunction-ai/theta:0.16.45}
+    user: "21003:21003"
+    command: ["theta", "migrate"]
+    networks: [theta-data]
+    depends_on:
+      theta-setup:
+        condition: service_completed_successfully
+      theta-db:
+        condition: service_healthy
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    mem_limit: 1g
+    pids_limit: 128
+    environment:
+      LETTA_PG_HOST: theta-db
+      LETTA_PG_PORT: "5432"
+      LETTA_PG_DB: ${POSTGRES_DB:-theta}
+      LETTA_PG_USER: ${POSTGRES_USER:-theta}
+      LETTA_PG_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/run/secrets}/database_owner
+      LETTA_PG_SERVER_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/run/secrets}/database_server
+      LETTA_PG_AUDIT_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/run/secrets}/database_audit
+      LETTA_ENCRYPTION_KEY_FILE: ${THETA_SECRETS_FOLDER:-/run/secrets}/encryption_key
+      LETTA_DIR: /tmp/letta
+      PYTHONPATH: /app
+    volumes:
+      - theta-secrets-migrate:/run/secrets:ro
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  # The server.
+  theta-server:
+    image: ${THETA_IMAGE:-ghcr.io/qfunction-ai/theta:0.16.45}
+    user: "21001:21001"
+    networks: [theta-data, theta-api, theta-out]
+    depends_on:
+      theta-migrate:
+        condition: service_completed_successfully
+      theta-redis:
+        condition: service_healthy
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    mem_limit: 4g
+    pids_limit: 512
+    command: ["theta", "server", "--host", "0.0.0.0", "--port", "8283"]
+    environment:
+      LETTA_PG_HOST: theta-db
+      LETTA_PG_PORT: "5432"
+      LETTA_PG_DB: ${POSTGRES_DB:-theta}
+      LETTA_PG_USER: theta_server_${POSTGRES_DB:-theta}
+      LETTA_PG_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/run/secrets}/database_server
+      LETTA_REDIS_HOST: theta-redis
+      LETTA_REDIS_PORT: "6379"
+      LETTA_REDIS_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/run/secrets}/redis
+      LETTA_ENCRYPTION_KEY_FILE: ${THETA_SECRETS_FOLDER:-/run/secrets}/encryption_key
+      LETTA_SERVER_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/run/secrets}/admin
+      LETTA_DIR: /data/theta
+      PYTHONPATH: /app
+      THETA_TOOLS_SOCKET: /run/theta-tools/tools.sock
+      THETA_AGENT_FILES: /data/agent-files
+      LETTA_LANDLOCK_TCP_CONNECT_PORTS: ${LETTA_LANDLOCK_TCP_CONNECT_PORTS:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      VLLM_API_KEY: ${VLLM_API_KEY:-}
+    volumes:
+      - theta-state:/data/theta
+      - theta-agent-files:/data/agent-files
+      - theta-tools-socket:/run/theta-tools:ro
+      - theta-secrets-server:/run/secrets:ro
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    healthcheck:
+      test: ["CMD", "theta", "server", "--health"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  # The tools, in a container of their own. It is root, and it may do
+  # nothing but set the user and the group of a process.
+  theta-tools:
+    image: ${THETA_IMAGE:-ghcr.io/qfunction-ai/theta:0.16.45}
+    user: "0:0"
+    command: ["python", "/app/letta/bin/tools_runner.py"]
+    networks: [theta-tools]
+    scale: ${THETA_TOOLS_CONTAINERS:-1}
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    mem_limit: 2g
+    pids_limit: 1130
+    environment:
+      THETA_TOOLS_UID: "22000"
+      THETA_TOOLS_GID: "22000"
+      THETA_TOOLS_AT_ONCE: "4"
+      THETA_TOOLS_WORK: /work
+      THETA_TOOLS_SOCKET: /run/theta-tools/tools.sock
+      THETA_AGENT_FILES: /data/agent-files
+      THETA_API_PORT: "8283"
+      THETA_TOOLS_CALLER_UID: "21001"
+      LETTA_LANDLOCK_TCP_CONNECT_PORTS: ${LETTA_LANDLOCK_TCP_CONNECT_PORTS:-}
+    volumes:
+      - theta-agent-files:/data/agent-files:ro
+      - theta-tools-socket:/run/theta-tools
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+      - /work:size=1g,mode=1777,nr_inodes=65536
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/theta-tools/tools.sock"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  # The audit log: the numbers, the old events and the lines.
+  theta-audit:
+    image: ${THETA_IMAGE:-ghcr.io/qfunction-ai/theta:0.16.45}
+    user: "21002:21002"
+    command: ["python", "-m", "letta.database.audit_log"]
+    networks: [theta-data]
+    depends_on:
+      theta-migrate:
+        condition: service_completed_successfully
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    mem_limit: 512m
+    pids_limit: 128
+    environment:
+      LETTA_PG_HOST: theta-db
+      LETTA_PG_PORT: "5432"
+      LETTA_PG_DB: ${POSTGRES_DB:-theta}
+      LETTA_PG_USER: theta_audit_${POSTGRES_DB:-theta}
+      LETTA_PG_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/run/secrets}/database_audit
+      LETTA_DIR: /data/audit
+      PYTHONPATH: /app
+      THETA_AUDIT_FOLDER: /data/audit
+    volumes:
+      - theta-audit-state:/data/audit
+      - theta-secrets-audit:/run/secrets:ro
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /data/audit/last.json && find /data/audit/last.json -mmin -5 | grep -q last.json"]
+      interval: 30s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+networks:
+  # The database and Redis, and the processes that talk to them. It is
+  # internal and isolated, so nothing in it reaches the machine.
+  theta-data:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  # The way for a product to the server, and for nothing else.
+  theta-api:
+    internal: true
+  # The way out of the machine, for the server and nobody else.
+  theta-out:
+  # The way to the container that runs the tools.
+  theta-tools:
+
+volumes:
+  # The originals of the passwords and the keys, and nobody else.
+  theta-keys:
+  # Each secret, in a folder that only its reader gets.
+  theta-secrets-server:
+  theta-secrets-migrate:
+  theta-secrets-audit:
+  theta-secrets-database:
+  theta-secrets-redis:
+  # What the database keeps, and what the server keeps.
+  theta-database:
+  theta-state:
+  # The files of the agents: the server writes them, the tools read them.
+  theta-agent-files:
+  # The socket between the server and the tools.
+  theta-tools-socket:
+  # The note of the audit log.
+  theta-audit-state:

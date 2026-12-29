@@ -1,0 +1,9 @@
+# The port of the server, for somebody who tries Theta on this machine.
+#
+# It opens 8283 on 127.0.0.1 only: nothing outside the machine reaches
+# it, and the network `theta-api` is the way for a product.
+
+services:
+  theta-server:
+    ports:
+      - "127.0.0.1:8283:8283"
