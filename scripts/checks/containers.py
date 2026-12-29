@@ -41,6 +41,16 @@ RIGHTS = {"theta-setup": ["CHOWN"], "theta-tools": ["SETUID", "SETGID"]}
 ONCE = ("theta-setup", "theta-migrate")
 # The containers that run and stay.
 ALWAYS_ONES = ("theta-db", "theta-redis", "theta-server", "theta-tools", "theta-audit")
+# The volumes of each container, and whether it may write there. One more could be somebody else's secret.
+VOLUMES = {
+    "theta-setup": {"theta-keys": True, **{f"theta-secrets-{who}": True for who in ("server", "migrate", "audit", "database", "redis")}},
+    "theta-db": {"theta-database": True, "theta-secrets-database": False},
+    "theta-redis": {"theta-secrets-redis": False},
+    "theta-migrate": {"theta-secrets-migrate": False},
+    "theta-server": {"theta-secrets-server": False, "theta-state": True, "theta-agent-files": True, "theta-tools-socket": False},
+    "theta-tools": {"theta-agent-files": False, "theta-tools-socket": True},
+    "theta-audit": {"theta-secrets-audit": False, "theta-audit-state": True},
+}
 # The users of the tools: 22000 and up.
 TOOLS_UIDS = set(range(22000, 22008))
 # The networks that may not be reached from outside.
@@ -104,7 +114,9 @@ def the_processes(container):
     container is judged on its own.
     """
     try:
-        done = subprocess.run(["docker", "exec", container["Id"], "cat", "/proc/1/status"], capture_output=True, text=True, timeout=30)
+        done = subprocess.run(
+            ["docker", "exec", container["Id"], "sh", "-c", "cat /proc/[0-9]*/status"], capture_output=True, text=True, timeout=30
+        )
     except (OSError, subprocess.TimeoutExpired):
         return []
     if done.returncode != 0:
@@ -139,7 +151,12 @@ def the_user_of(container):
     return given.split(":")[0]
 
 
-def the_networks_of(container):
+def without_the_project(name, project):
+    """Compose puts the name of the project before each network and each volume."""
+    return name.removeprefix(f"{project}_")
+
+
+def the_networks_of(container, project):
     """The networks of the container, without the name of the project.
 
     A container with no network has one called `none`: that is what
@@ -149,7 +166,7 @@ def the_networks_of(container):
     for name in container.get("NetworkSettings", {}).get("Networks") or {}:
         if name == "none":
             continue
-        found.append(name.split("_", 1)[-1] if "_" in name else name)
+        found.append(without_the_project(name, project))
     return sorted(found)
 
 
@@ -216,8 +233,8 @@ def check_rights(container, name, wrong):
         wrong(f"{name}: its logs are endless")
 
 
-def check_mounts(container, name, wrong):
-    """Nothing of the machine is mounted in, and no socket of Docker."""
+def check_mounts(container, name, project, wrong):
+    """Its own volumes and nothing else: nothing of the machine, no socket of Docker, nobody else's secrets."""
     for mount in the_mounts(container):
         source = mount.get("Source") or ""
         destination = mount.get("Destination") or ""
@@ -225,6 +242,12 @@ def check_mounts(container, name, wrong):
             wrong(f"{name}: it has the socket of Docker, docker.sock")
         elif mount.get("Type") == "bind":
             wrong(f"{name}: it has the folder of the machine {source}")
+        elif mount.get("Type") == "volume":
+            volume = without_the_project(mount.get("Name") or "", project)
+            if volume not in VOLUMES[name]:
+                wrong(f"{name}: it has the volume {volume}")
+            elif mount.get("RW") and not VOLUMES[name][volume]:
+                wrong(f"{name}: it can write in the volume {volume}")
 
 
 def check_ports(container, name, wrong):
@@ -256,7 +279,7 @@ def check_secrets(container, name, wrong):
             continue
         if key in FROM_OUTSIDE:
             continue
-        if key.endswith("_FILE") or key.endswith("_DIR") or key.endswith("_FOLDER") or key.endswith("_SECRETS"):
+        if key.endswith("_FILE") or key == "THETA_SECRETS":  # places
             continue
         if any(word in key for word in SECRET):
             wrong(f"{name}: the variable {key} holds a secret")
@@ -273,7 +296,10 @@ def check_state(container, name, wrong):
             wrong(f"{name}: it ended with the code {state.get('ExitCode')}")
         return
     if status != "running":
-        wrong(f"{name}: it is not running (it is {status})")
+        return wrong(f"{name}: it is not running (it is {status})")
+    health = (state.get("Health") or {}).get("Status")
+    if health != "healthy":
+        wrong(f"{name}: it runs, but it is not healthy ({health or 'nobody checks it'})")
 
 
 def check_processes(container, name, wrong):
@@ -327,9 +353,9 @@ def check_the_tools(processes, wrong):
                 wrong(f"theta-tools: a process runs as {uid[0]}, and it is not one of the users of the tools")
 
 
-def check_network(network, wrong):
+def check_network(network, project, wrong):
     """The network of the database may not be reached from the machine."""
-    name = (network.get("Name") or "").split("_", 1)[-1]
+    name = without_the_project(network.get("Name") or "", project)
     if name in ISOLATED:
         if not network.get("Internal"):
             wrong(f"{name}: it is not internal")
@@ -390,12 +416,12 @@ def main():
             say(f"{name}: the container {container.get('Name', '')}")
             check_user(container, name, complain)
             check_rights(container, name, complain)
-            check_mounts(container, name, complain)
+            check_mounts(container, name, project, complain)
             check_ports(container, name, complain)
             check_secrets(container, name, complain)
             check_state(container, name, complain)
             check_processes(container, name, complain)
-            got = the_networks_of(container)
+            got = the_networks_of(container, project)
             wanted = sorted(NETWORKS[name])
             if got != wanted:
                 complain(f"{name}: it has the networks {', '.join(got) or 'none'}, and not {', '.join(wanted) or 'none'}")
@@ -408,7 +434,7 @@ def main():
         complain(f"{service}: it is not one of ours, and not named as one of the product's")
 
     for network in networks:
-        check_network(network, complain)
+        check_network(network, project, complain)
 
     if "theta-tools" in ours:
         say(the_exception("theta-setup", ["CHOWN"]))
