@@ -27,8 +27,10 @@ from urllib.parse import quote, unquote, urlparse
 
 # Docker cuts a line that is too long, so a line of ours is shorter.
 MOST_OF_A_LINE = 12_000
-# A name that is too long is shortened, but it is not lost.
-MOST_OF_A_NAME = 200
+# A name that is too long is shortened, but it is not lost. The second
+# number is for a line that is too long even then: a letter can need
+# twelve characters in ASCII.
+MOST_OF_A_NAME = (200, 40)
 # The pause between two rounds, in seconds.
 THE_EVERY = 5
 # The pause while the database is away grows, but not past this.
@@ -40,9 +42,6 @@ THE_DAY = 24 * 3600
 THE_WAITING = 300
 # The events are read in pieces of this many, by number.
 THE_PIECE = 1000
-# The kinds of the events that this process writes itself: they are not
-# a gap, and they are not a change.
-OURS = ("audit_gap", "audit_restored")
 
 THE_NAMES = (
     "number log hash previous_hash id event_type writer scope organization_id agent_id step_id run_id actor_id"
@@ -86,15 +85,19 @@ def a_connection(uri, timeout=30):
     return connection
 
 
-def the_data(data):
-    """The data of an event, as it can be read. What cannot be read is shown shortened, and stops nothing."""
-    if data is None:
-        return None
+def the_data(text):
+    """The data of an event. What cannot be read is shown as text and shortened, and stops nothing."""
     try:
+        data = json.loads(text)
         json.dumps(data, allow_nan=False)
         return data
-    except (TypeError, ValueError):
-        return {"cut": True, "bytes": len(str(data)), "text": str(data)[:MOST_OF_A_NAME]}
+    except (ValueError, RecursionError):
+        return the_beginning(text)
+
+
+def the_beginning(text):
+    """Data that is too long or cannot be read: how long it was, and how it begins."""
+    return {"shortened": True, "bytes": len(text.encode("utf-8", "replace")), "text": text[: MOST_OF_A_NAME[0]]}
 
 
 def the_text(value):
@@ -116,22 +119,21 @@ def a_line(event):
     row = {"theta": "audit"}
     for name in THE_NAMES:
         value = event.get(name)
-        if value is None:
-            continue
-        row[name] = the_data(value) if name == "event_data" else the_text(value)
-    text = json.dumps(row, ensure_ascii=True, allow_nan=False)
-    if len(text) > MOST_OF_A_LINE:
-        data = event.get("event_data")
-        row["event_data"] = {"shortened": True, "bytes": len(str(data)), "text": str(data)[:MOST_OF_A_NAME]}
-        text = json.dumps(row, ensure_ascii=True, allow_nan=False)
-    for name in sorted(THE_TEXT, key=lambda one: len(str(row.get(one, ""))), reverse=True):
-        if len(text) <= MOST_OF_A_LINE:
-            break
-        value = row.get(name)
-        if isinstance(value, str) and len(value) > MOST_OF_A_NAME:
-            row[name] = value[:MOST_OF_A_NAME] + "…"
-            text = json.dumps(row, ensure_ascii=True, allow_nan=False)
-    return text + "\n"
+        if value is not None:
+            row[name] = the_data(value) if name == "event_data" else the_text(value)
+    line = _as_json(row)
+    if len(line) > MOST_OF_A_LINE and "event_data" in row:
+        row["event_data"] = the_beginning(event["event_data"])
+        line = _as_json(row)
+    for most in MOST_OF_A_NAME:
+        if len(line) > MOST_OF_A_LINE:
+            row |= {name: row[name][:most] + "…" for name in THE_TEXT if len(str(row.get(name, ""))) > most}
+            line = _as_json(row)
+    return line + "\n"
+
+
+def _as_json(row):
+    return json.dumps(row, ensure_ascii=True, allow_nan=False)
 
 
 def a_file(path, value):
@@ -219,10 +221,10 @@ class AuditLog:
         self._stop.set()
 
     def _work(self):
-        """Numbers every round, and once an hour deletes and checks."""
+        """Numbers every round. When it begins and then once an hour, it deletes and checks, once a day everything."""
         pause = self._pause
         away = 0.0
-        last_hour = last_day = time.monotonic()
+        last_hour = last_day = None
         while True:
             if self._stop.wait(away or pause):
                 break
@@ -235,12 +237,15 @@ class AuditLog:
                 away = min(away * 2 or pause, THE_EVERY_MAX)
                 continue
             now = time.monotonic()
-            if now - last_day >= THE_DAY:
-                last_day = last_hour = now
-                self.check(everything=True)
-            elif now - last_hour >= THE_HOUR:
-                last_hour = now
-                self.check()
+            if last_hour is None or now - last_hour >= THE_HOUR:
+                everything = last_day is None or now - last_day >= THE_DAY
+                last_hour, last_day = now, now if everything else last_day
+                # the deletion writes an event, and it needs its number before the check
+                for part in (self.delete, self.number, lambda: self.check(everything)):
+                    try:
+                        part()
+                    except Exception as error:  # the numbers have to go on
+                        self.report_error(error)
 
     def _copying(self):
         """Copies, until nobody reads the output any more."""
@@ -316,7 +321,8 @@ class AuditLog:
                     "SELECT audit.report('audit_restored', %s)",
                     json.dumps({"known": the_number(known), "found": state[0]}),
                 )
-                if state[0] < (the_number(known)):
+                self._checked = 0
+                if state[0] < the_number(known):
                     # the database went back: the copy goes back with it
                     self._copied = {"number": state[0], "log": None}
                     self._note_written()
@@ -341,7 +347,7 @@ class AuditLog:
         last_number, _, log, _ = state
         if known.get("log") != log:
             return True
-        if last_number < (the_number(known)):
+        if last_number < the_number(known):
             return True
         return self._is_another_event(known)
 
@@ -361,7 +367,11 @@ class AuditLog:
         If a line can't be written, it comes again.
         """
         with self._writing:
-            bound = the_number(self._copied)
+            bound, state = the_number(self._copied), self._state()
+            if state and bound > state[0]:
+                # the note is from a database that had gone further, and
+                # last.json, which would have said so, is gone
+                bound = 0
             while True:
                 rows = self._run(
                     f"SELECT {THE_COLUMNS} FROM audit.security_events WHERE number > %s ORDER BY number LIMIT {THE_PIECE}",
@@ -371,12 +381,6 @@ class AuditLog:
                     return bound
                 for row in rows:
                     event = dict(zip(THE_NAMES, row))
-                    try:
-                        event["event_data"] = json.loads(event["event_data"]) if event["event_data"] else None
-                    except (ValueError, RecursionError):
-                        # the data is too deep to be read: it is shown
-                        # shortened, and it stops nothing
-                        event["event_data"] = {"cut": True, "bytes": len(str(event["event_data"]))}
                     self.write(a_line(event))
                     bound = event["number"]
                     self._copied = {"number": bound, "log": event["log"]}
@@ -411,29 +415,34 @@ class AuditLog:
         the deleted ones are held in memory.
         """
         found = []
-        deleted = self._deleted_by_rule()
         state = self._state()
         if not state:
             return found
-        before, before_number = self._hash_of(start), start
-        number = start
-        while True:
-            rows = self._run(
-                "SELECT e.number, e.id, e.event_type, e.hash, e.previous_hash, audit.hash_of(e) FROM audit.security_events e"
-                f" WHERE e.number > %s ORDER BY e.number LIMIT {THE_PIECE}",
-                number,
-            )
-            if not rows:
-                break
-            for number, identifier, kind, event_hash, previous_hash, now in rows:
-                if number > before_number + 1 and not self._is_deleted(deleted, before_number + 1, number - 1):
-                    found.append(("missing", before_number + 1))
-                if kind not in OURS and (event_hash != now or (before is not None and previous_hash != before)):
-                    found.append(("changed", number))
-                before, before_number = event_hash, number
-        if before_number < state[0] and not self._is_deleted(deleted, before_number + 1, state[0]):
-            found.append(("missing", before_number + 1))
-        self._checked = max(self._checked, before_number)
+        first = self._run("SELECT min(number) FROM audit.security_events")[0][0]
+        if first and first > start + 1:
+            # The rule deletes from the beginning only, and says up to
+            # which number. The records about earlier deletions are
+            # gone by then, or will be.
+            if not self._is_deleted_by_rule(first - 1):
+                found.append(("missing", start + 1))
+            start = first - 1
+        before, number = self._hash_of(start), start
+        while rows := self._run(
+            "SELECT e.number, e.hash, e.previous_hash, audit.hash_of(e) FROM audit.security_events e"
+            f" WHERE e.number > %s ORDER BY e.number LIMIT {THE_PIECE}",
+            number,
+        ):
+            for this_one, event_hash, previous_hash, now in rows:
+                if this_one > number + 1:
+                    found.append(("missing", number + 1))
+                elif before is not None and previous_hash != before:
+                    found.append(("changed", this_one))
+                if event_hash != now and ("changed", this_one) not in found[-1:]:
+                    found.append(("changed", this_one))
+                before, number = event_hash, this_one
+        if number < state[0]:
+            found.append(("missing", number + 1))
+        self._checked = number
         return found
 
     def _hash_of(self, number):
@@ -443,22 +452,12 @@ class AuditLog:
         rows = self._run("SELECT hash FROM audit.security_events WHERE number = %s", number)
         return rows[0][0] if rows else None
 
-    def _deleted_by_rule(self):
-        """The ranges of the numbers that the deletion took. There are few of them."""
-        ranges = []
-        for (data,) in self._run("SELECT event_data::text FROM audit.security_events WHERE event_type = 'audit_events_deleted'"):
-            try:
-                gone = json.loads(data)
-            except ValueError:
-                continue
-            first, last = gone.get("first"), gone.get("last")
-            if first is not None and last is not None:
-                ranges.append((first, last))
-        return ranges
-
-    def _is_deleted(self, ranges, first, last):
-        """Whether these numbers were deleted by rule. What was deleted by rule isn't missing."""
-        return any(one <= first and last <= other for one, other in ranges)
+    def _is_deleted_by_rule(self, last):
+        """Whether a deletion says that it went up to this number. Only the database itself can write such an event."""
+        rows = self._run(
+            "SELECT 1 FROM audit.security_events WHERE event_type = 'audit_events_deleted' AND event_data->>'last' = %s LIMIT 1", str(last)
+        )
+        return bool(rows)
 
     def _report_gaps(self, found):
         """Each finding once, as an event of its own.
@@ -523,10 +522,6 @@ def main():
         log.report_error(error)
     log.run_forever()
     try:
-        try:
-            log.check(everything=True)
-        except Exception as error:
-            log.report_error(error)
         while True:
             time.sleep(pause)
     except (KeyboardInterrupt, SystemExit):

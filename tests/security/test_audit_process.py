@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 import pytest
 
+from letta.database import audit_log
 from letta.database.audit_log import AuditLog
 from tests.security.conftest import _pg_parts
 from tests.security.test_audit_database import AUDIT_PASSWORD, db  # noqa: F401
@@ -169,6 +170,17 @@ def test_long_values_in_other_fields(db, audit, out):  # noqa: F811
     assert len(out[0]) <= 12_288 and json.loads(out[0])["number"] == 1
 
 
+def test_long_letters_in_all_fields(db, audit, out):  # noqa: F811
+    """One of these letters needs twelve characters in ASCII."""
+    db.event(
+        data={"x": "😀" * 5000},
+        **dict.fromkeys(("actor_id", "principal_id", "idp_subject", "idp_issuer"), "😀" * 900),
+    )
+    audit.number()
+    audit.copy()
+    assert len(out[0]) <= 12_288 and out.lines()[0]["principal_id"].startswith("😀😀")
+
+
 def test_many_events(db, audit, out):  # noqa: F811
     db.as_server(
         "INSERT INTO audit.security_events (id, event_type, event_data, scope) SELECT 'e' || i, 'test_event', json_build_object('i', i), 'deployment' FROM generate_series(1, 3500) i"
@@ -304,6 +316,20 @@ def test_a_stop_between_the_numbers_and_the_file(db, uri, audit, out, tmp_path):
     assert kinds(db, "audit_restored") == [] and out.tests() == [1, 2, 3, 4]
 
 
+def test_a_restore_when_only_the_note_of_the_copy_is_left(db, uri, audit, out, tmp_path):  # noqa: F811
+    """The note says 5, and the database has only 3. What comes next isn't left out."""
+    events(db, 1, 2, 3, 4, 5)
+    audit.number()
+    audit.copy()
+    _back_to(db, 2)
+    (tmp_path / "last.json").unlink()
+    events(db, 6)
+    second = AuditLog(uri, tmp_path, out.append)
+    second.start()
+    second.copy()
+    assert 6 in out.tests()
+
+
 def test_a_new_volume_after_a_restore(db, uri, audit, out, tmp_path):  # noqa: F811
     """The older events have the older name of the log. They're copied again, too."""
     events(db, 1, 2, 3)
@@ -379,6 +405,27 @@ def test_after_a_deletion_nothing_is_missing(db, audit):  # noqa: F811
         audit.delete()
     audit.number()
     assert db.numbers()[0] == 4 and audit.check(everything=True) == [] and kinds(db, "audit_gap") == []
+
+
+def test_after_two_deletions_nothing_is_missing(db, audit):  # noqa: F811
+    """The second one begins where the first one ended. Both are by the rule."""
+    for turn in range(3):
+        events(db, 1, 2, 3)
+        audit.number()
+        db.age(400)
+        db.owner("UPDATE audit.state SET last_run = now() - interval '1 day', deleted_before = now() - interval '370 days'")
+        audit.delete()
+        events(db, 4)
+        audit.number()
+        assert audit.check() == [] and audit.check(everything=True) == [], turn
+    assert len(kinds(db, "audit_events_deleted")) >= 1 and kinds(db, "audit_gap") == []
+
+
+def test_a_changed_event_cannot_hide_as_a_report(db, audit):  # noqa: F811
+    events(db, 1, 2, 3)
+    audit.number()
+    db.owner("UPDATE audit.security_events SET event_type = 'audit_gap', event_data = '{}' WHERE number = 2")
+    assert ("changed", 2) in [tuple(x) for x in audit.check()]
 
 
 CHANGES = [
@@ -509,6 +556,39 @@ def test_the_process_checks_when_it_starts(db, audit, process):  # noqa: F811
     p = process()
     assert p.until(lambda: kinds(db, "audit_gap"), 20)
     assert kinds(db, "audit_gap")[0] == {"what": "missing", "number": 2}
+
+
+def test_the_process_deletes_what_is_due(db, audit, process):  # noqa: F811
+    events(db, 1, 2)
+    audit.number()
+    db.age(400)
+    db.owner("UPDATE audit.state SET last_run = now() - interval '1 day', deleted_before = now() - interval '370 days'")
+    p = process()
+    assert p.until(lambda: kinds(db, "audit_events_deleted"), 20)
+    time.sleep(2)
+    assert kinds(db, "audit_gap") == [], "even if nothing is left"
+
+
+def test_a_check_that_fails_does_not_end_the_numbers(db, uri, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(audit_log, "THE_HOUR", 0)
+    monkeypatch.setenv("THETA_AUDIT_EVERY", "0.1")
+    audit, asked = AuditLog(uri, tmp_path, lambda line: None), []
+
+    def fails(*a, **k):
+        asked.append(1)
+        raise OSError("the database went away")
+
+    audit.check = audit.delete = fails
+    audit.run_forever()
+    try:
+        for turn in range(3):
+            events(db, turn)
+            end = time.monotonic() + 15
+            while len(db.numbers()) <= turn or len(asked) < 2 * turn:
+                assert time.monotonic() < end
+                time.sleep(0.1)
+    finally:
+        audit.let_go()
 
 
 @pytest.mark.parametrize("every", ["nan", "inf", "-1", "0", "often"])
