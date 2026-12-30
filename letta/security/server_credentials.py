@@ -195,8 +195,8 @@ def _check_row_exists_sync() -> bool:
 def check_encryption_at_startup(secure: bool) -> None:
     """v0.16.44: encryption is REQUIRED by default.
 
-    - No key (LETTA_ENCRYPTION_KEY, LETTA_ENCRYPTION_KEY_FILE, or the managed
-      keys/encryption_key file) and no opt-out: refuse to start
+    - No key (LETTA_ENCRYPTION_KEY or LETTA_ENCRYPTION_KEY_FILE) and no
+      opt-out: refuse to start
       (RuntimeError), secure or not. The message names the key settings and
       the opt-out. This part needs no database and runs at import.
     - A key-source resolution error (differing env/file keys, a bad key
@@ -265,8 +265,7 @@ def check_encryption_at_startup(secure: bool) -> None:
             "LETTA_ALLOW_PLAINTEXT_SECRETS=true to accept plaintext storage."
         )
     raise RuntimeError(
-        "No encryption key is configured (LETTA_ENCRYPTION_KEY, LETTA_ENCRYPTION_KEY_FILE, or the "
-        "managed keys/encryption_key file). Encryption is required by default: the server refuses to "
+        "No encryption key is configured (LETTA_ENCRYPTION_KEY or LETTA_ENCRYPTION_KEY_FILE). Encryption is required by default: the server refuses to "
         "start because secrets would be stored in plaintext. Set LETTA_ENCRYPTION_KEY, or set "
         "LETTA_ALLOW_PLAINTEXT_SECRETS=true to accept plaintext storage."
     )

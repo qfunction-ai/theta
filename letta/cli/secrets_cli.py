@@ -392,14 +392,13 @@ def reencrypt(
     key check row.
     """
     # requires a key — the same resolver the server and the deployment
-    # preflight use: the environment, then LETTA_ENCRYPTION_KEY_FILE, then
-    # the file of the secrets, which the setup writes
+    # preflight use: the environment, then LETTA_ENCRYPTION_KEY_FILE
     from letta.settings import settings
 
     if not settings.resolved_encryption_key()[0]:
         raise typer.BadParameter(
-            "No encryption key configured (LETTA_ENCRYPTION_KEY, LETTA_ENCRYPTION_KEY_FILE, or the managed "
-            "file of the secrets). The command requires one — re-encrypting requires knowing the "
+            "No encryption key configured (LETTA_ENCRYPTION_KEY or LETTA_ENCRYPTION_KEY_FILE). "
+            "The command requires one — re-encrypting requires knowing the "
             "destination key."
         )
 

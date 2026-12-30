@@ -20,16 +20,8 @@ tests here set the key state they need explicitly.
 import logging
 
 import pytest
-from urllib.parse import unquote, urlparse
 
 from letta.settings import settings
-
-
-def _resolver_globals():
-    """The module globals the resolver functions actually read — reached
-    through the function object, because the name letta.settings resolves
-    to the Settings instance in sys.modules."""
-    return settings.resolved_encryption_key.__globals__
 
 # ≥32 chars from [A-Za-z0-9_-]
 KEY_ENV = "env-key-abcdefghijklmnopqrstuvwxyz0123456789"
@@ -80,20 +72,6 @@ def test_a_key_file_resolves_with_the_file_source(monkeypatch, tmp_path, caplog)
         assert KEY_FILE not in record.getMessage()
 
 
-def test_the_managed_default_path_resolves_when_it_exists(monkeypatch, tmp_path):
-    """The folder of the secrets: the setup fills it, and every service
-    that needs a secret mounts it."""
-    secrets = tmp_path / "secrets"
-    secrets.mkdir()
-    key_path = secrets / "encryption_key"
-    key_path.write_text(KEY_FILE)
-    monkeypatch.setattr(settings, "encryption_key", None)
-    monkeypatch.setitem(_resolver_globals(), "_SECRETS_FOLDER", str(secrets))
-    key, source = settings.resolved_encryption_key()
-    assert key == KEY_FILE
-    assert source == f"file:{key_path}"
-
-
 def test_without_any_key_the_resolution_reports_none(monkeypatch):
     monkeypatch.setattr(settings, "encryption_key", None)
     monkeypatch.setattr("letta.constants.LETTA_DIR", "/nonexistent-letta-dir")
@@ -137,6 +115,13 @@ def test_an_empty_short_or_invalid_key_file_raises_naming_the_file(monkeypatch, 
     assert str(key_path) in str(excinfo.value)
 
 
+def test_a_named_key_file_that_is_missing_is_refused(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "encryption_key", None)
+    monkeypatch.setattr(settings, "encryption_key_file", str(tmp_path / "missing"))
+    with pytest.raises(ValueError, match="missing doesn't exist"):
+        settings.resolved_encryption_key()
+
+
 def test_a_key_file_with_a_trailing_newline_strips_exactly_it(monkeypatch, tmp_path):
     key_path = tmp_path / "my_key"
     key_path.write_text(KEY_FILE + "\n")
@@ -144,103 +129,6 @@ def test_a_key_file_with_a_trailing_newline_strips_exactly_it(monkeypatch, tmp_p
     monkeypatch.setattr(settings, "encryption_key_file", str(key_path))
     key, _ = settings.resolved_encryption_key()
     assert key == KEY_FILE
-
-
-# ---- internal-Postgres password resolution ----
-
-
-@pytest.fixture()
-def _clean_pg_env(monkeypatch):
-    monkeypatch.delenv("LETTA_PG_URI", raising=False)
-    monkeypatch.delenv("PGDATA", raising=False)
-    for attr in ("pg_uri", "pg_db", "pg_user", "pg_password", "pg_host", "pg_port"):
-        monkeypatch.setattr(settings, attr, None)
-
-
-def _install_pg_password(monkeypatch, tmp_path, secrets_password, letta_dir_password):
-    """Write the requested password files and point the folder of the
-    secrets and the data directory at them."""
-    letta_dir = tmp_path / "letta"
-    letta_dir.mkdir()
-    if letta_dir_password is not None:
-        (letta_dir / "pg_password").write_text(letta_dir_password)
-    monkeypatch.setattr("letta.constants.LETTA_DIR", str(letta_dir))
-    if secrets_password is not None:
-        secrets = tmp_path / "secrets"
-        secrets.mkdir(exist_ok=True)
-        (secrets / "database_server").write_text(secrets_password)
-        monkeypatch.setitem(_resolver_globals(), "_SECRETS_FOLDER", str(secrets))
-
-
-def test_the_pg_password_resolves_from_the_file_of_the_secrets(monkeypatch, tmp_path, _clean_pg_env):
-    _install_pg_password(monkeypatch, tmp_path, "the-secrets-password", "letta-dir-password")
-    assert settings.letta_pg_uri.startswith("postgresql+pg8000://theta_owner:the-secrets-password@theta-db:5432/theta")
-
-
-def test_the_pg_password_is_kept_when_there_is_no_file_of_the_secrets(monkeypatch, tmp_path, _clean_pg_env):
-    """Without the file there is no password, and the URI keeps its
-    fallback - never an empty one."""
-    _install_pg_password(monkeypatch, tmp_path, None, None)
-    assert settings.letta_pg_uri == "postgresql+pg8000://theta_owner:theta_owner@theta-db:5432/theta"
-
-
-def test_the_pg_fallback_is_kept_when_no_password_file_exists(monkeypatch, tmp_path, _clean_pg_env):
-    monkeypatch.setitem(_resolver_globals(), "_SECRETS_FOLDER", str(tmp_path / "missing-secrets"))
-    assert settings.letta_pg_uri == "postgresql+pg8000://theta_owner:theta_owner@theta-db:5432/theta"
-
-
-def test_a_password_with_at_and_slash_is_url_escaped(monkeypatch, tmp_path, _clean_pg_env):
-    _install_pg_password(monkeypatch, tmp_path, "p@ss/word", None)
-    parsed = urlparse(settings.letta_pg_uri)
-    assert parsed.password is not None
-    assert unquote(parsed.password) == "p@ss/word"
-    assert "@" not in parsed.password
-    assert "/" not in parsed.password
-
-
-def test_the_pg_password_never_reaches_a_log(monkeypatch, tmp_path, _clean_pg_env, caplog):
-    _install_pg_password(monkeypatch, tmp_path, None, "super-secret-password-value")
-    with caplog.at_level(logging.DEBUG):
-        settings.letta_pg_uri
-    for record in caplog.records:
-        assert "super-secret-password-value" not in record.getMessage()
-
-
-def test_an_unreadable_file_of_the_secrets_keeps_the_fallback(monkeypatch, tmp_path, _clean_pg_env):
-    """The folder of the secrets is root's; a process that may not read
-    it keeps the fallback instead of raising."""
-    secrets = tmp_path / "secrets"
-    secrets.mkdir()
-    (secrets / "database_server").write_text("unreadable-password")
-    monkeypatch.setitem(_resolver_globals(), "_SECRETS_FOLDER", str(secrets))
-
-    real_open = open
-
-    def selective_open(path, *args, **kwargs):
-        if str(path).startswith(str(secrets)):
-            raise PermissionError(13, "Permission denied", str(path))
-        return real_open(path, *args, **kwargs)
-
-    monkeypatch.setattr("builtins.open", selective_open)
-    assert settings.letta_pg_uri == "postgresql+pg8000://theta_owner:theta_owner@theta-db:5432/theta"
-
-
-def test_an_unreadable_file_of_the_secrets_keeps_the_fallback_too(monkeypatch, tmp_path, _clean_pg_env):
-    secrets = tmp_path / "secrets"
-    secrets.mkdir()
-    (secrets / "database_server").write_text("unreadable-password")
-    monkeypatch.setitem(_resolver_globals(), "_SECRETS_FOLDER", str(secrets))
-    monkeypatch.setattr("letta.constants.LETTA_DIR", str(tmp_path / "missing-letta"))
-
-    real_open = open
-
-    def selective_open(path, *args, **kwargs):
-        if str(path).startswith(str(secrets)):
-            raise PermissionError(13, "Permission denied", str(path))
-        return real_open(path, *args, **kwargs)
-
-    monkeypatch.setattr("builtins.open", selective_open)
-    assert settings.letta_pg_uri == "postgresql+pg8000://theta_owner:theta_owner@theta-db:5432/theta"
 
 
 # ---- the scrub fails closed on resolution failure ----

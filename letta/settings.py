@@ -361,25 +361,15 @@ def _constants_letta_dir() -> str:
     return str(LETTA_DIR)
 
 
-def _read_secret_file(path: str, treat_unreadable_as_absent: bool = False) -> Optional[str]:
-    """Read a 0600 secret file as text with one trailing newline stripped
-    (matching `$(cat ...)` shell semantics, which is how the setup reads
-    the same files). Returns None when the file does not exist — and, for
-    the Postgres password files only, when it exists but cannot be read
-    (PGDATA is 0700 postgres-owned, so a non-root process can hit
-    PermissionError; the caller falls back). The content is never logged
-    by this helper. Key files keep the default: any read error raises,
-    because a key must never degrade silently to "no key"."""
+def _read_secret_file(path: str) -> Optional[str]:
+    """Read a secret file as text with one trailing newline stripped. Returns
+    None when the file does not exist. Any other error raises, because a key
+    must never degrade silently to "no key". The content is never logged."""
     try:
         with open(path, "r", encoding="utf-8") as f:
             content = f.read()
     except FileNotFoundError:
         return None
-    except (PermissionError, IsADirectoryError) as e:
-        if treat_unreadable_as_absent:
-            logger.debug(f"Secret file {path} is not readable ({type(e).__name__}); treating it as absent")
-            return None
-        raise
     except UnicodeDecodeError as e:
         raise ValueError(f"Secret file {path} is not valid UTF-8 text") from e
     if content.endswith("\n"):
@@ -387,18 +377,6 @@ def _read_secret_file(path: str, treat_unreadable_as_absent: bool = False) -> Op
     return content
 
 
-def _read_managed_pg_password() -> Optional[str]:
-    """The password of the database, as the setup wrote it: the file of
-    the secrets. Returns None when it does not exist or cannot be read
-    (callers keep their existing fallback)."""
-    return _read_secret_file(os.path.join(_SECRETS_FOLDER, "database_server"), treat_unreadable_as_absent=True)
-
-
-# The folder of the secrets: the setup fills it with one original of
-# each secret and the copies that each service needs, and every service
-# that needs one mounts it. A docker exec'd CLI — which inherits no
-# environment — resolves the key there.
-_SECRETS_FOLDER = os.environ.get("THETA_SECRETS_FOLDER") or "/secrets"
 _KEY_CHARSET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 _KEY_MIN_LENGTH = 32
 
@@ -407,10 +385,12 @@ _KEY_MIN_LENGTH = 32
 _LOGGED_KEY_SOURCES: set = set()
 
 
-def _validate_key_file(path: str, content: str) -> str:
-    """A key file must hold at least 32 characters from [A-Za-z0-9_-] after
+def _validate_key_file(path: str, content: Optional[str]) -> str:
+    """The file has to exist, and must hold at least 32 characters from [A-Za-z0-9_-] after
     one trailing newline is stripped. Anything else is a hard error naming
     the file — a typo must never degrade silently to 'no key'."""
+    if content is None:
+        raise ValueError(f"Encryption key file {path} doesn't exist")
     if content == "":
         raise ValueError(f"Encryption key file {path} is empty")
     if len(content) < _KEY_MIN_LENGTH:
@@ -768,10 +748,8 @@ class Settings(BaseSettings):
 
     # For encryption
     encryption_key: Optional[str] = None
-    # v0.16.44: the key may instead come from a file (LETTA_ENCRYPTION_KEY_FILE),
-    # or from the default managed location <letta_dir>/keys/encryption_key that
-    # the setup writes; see resolved_encryption_key() for the order and the
-    # validation rules.
+    # v0.16.44: the key may instead come from a file (LETTA_ENCRYPTION_KEY_FILE);
+    # see resolved_encryption_key() for the order and the validation rules.
     encryption_key_file: Optional[str] = None
     # v0.16.39: refuse to start when secrets would be stored in plaintext.
     # v0.16.44: the requirement is ON by default — encryption is no longer
@@ -810,10 +788,7 @@ class Settings(BaseSettings):
         """Resolve the encryption key from, in order:
 
         1. the LETTA_ENCRYPTION_KEY environment variable (this field);
-        2. the file named by LETTA_ENCRYPTION_KEY_FILE (this field);
-        3. the file of the secrets, which the setup writes, when it
-           exists — this lets a docker exec'd CLI find the key without
-           environment variables.
+        2. the file named by LETTA_ENCRYPTION_KEY_FILE (this field).
 
         File contents are read as text with one trailing newline stripped
         and must be at least 32 characters from [A-Za-z0-9_-]. An empty,
@@ -827,7 +802,7 @@ class Settings(BaseSettings):
         its length and any part of it are never logged.
         """
         env_key = self.encryption_key
-        file_path = self.encryption_file_path()
+        file_path = self.encryption_key_file or None
         file_key = _validate_key_file(file_path, _read_secret_file(file_path)) if file_path is not None else None
 
         if env_key and file_key is not None and env_key != file_key:
@@ -851,16 +826,6 @@ class Settings(BaseSettings):
         key = env_key or file_key
         return key, source
 
-    def encryption_file_path(self) -> Optional[str]:
-        """The key file to consult: the explicit setting when set, otherwise
-        the file of the secrets when it exists. None when neither exists."""
-        if self.encryption_key_file:
-            return self.encryption_key_file
-        managed = os.path.join(_SECRETS_FOLDER, "encryption_key")
-        if os.path.exists(managed):
-            return managed
-        return None
-
     @property
     def letta_pg_uri(self) -> str:
         if self.pg_uri:
@@ -868,14 +833,7 @@ class Settings(BaseSettings):
         elif self.pg_db and self.pg_user and self.pg_password and self.pg_host and self.pg_port:
             return f"postgresql+pg8000://{self.pg_user}:{quote(self.pg_password, safe='')}@{self.pg_host}:{self.pg_port}/{self.pg_db}"
         else:
-            # The database is a container of its own, and the password is in
-            # the file of the secrets: a docker exec'd CLI has no env vars,
-            # so read the file. The password is URL-escaped and is never
-            # logged or included in exception text.
-            managed_password = _read_managed_pg_password()
-            if managed_password is not None:
-                return f"postgresql+pg8000://theta_owner:{quote(managed_password, safe='')}@theta-db:5432/theta"
-            return "postgresql+pg8000://theta_owner:theta_owner@theta-db:5432/theta"
+            return "postgresql+pg8000://letta:letta@localhost:5432/letta"
 
     # add this property to avoid being returned the default
     # reference: https://github.com/letta-ai/letta/issues/1362

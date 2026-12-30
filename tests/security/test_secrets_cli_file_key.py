@@ -1,13 +1,7 @@
 """The secrets CLI keys off the same resolver as the server.
 
-The reencrypt command used to test only the LETTA_ENCRYPTION_KEY environment
-field, so the documented recovery (`docker exec … letta secrets
-reencrypt`) failed in the keyless-generated-key deployment where the setup
-writes the key into the folder of the secrets and nothing is in the
-environment — while the server and the deployment preflight, which use
-`settings.resolved_encryption_key()`, accepted the very same key. Both CLI
-gates now resolve like the server does: environment, then
-LETTA_ENCRYPTION_KEY_FILE, then the file of the secrets.
+In the containers the key is in a file, and only LETTA_ENCRYPTION_KEY_FILE
+names it. The commands take it from there, as the server does.
 """
 
 import pytest
@@ -26,16 +20,14 @@ def managed_key_dir(tmp_path, monkeypatch):
     (tmp_path / "secrets").mkdir()
     (tmp_path / "secrets" / "encryption_key").write_text(KEY)
     monkeypatch.setattr(constants, "LETTA_DIR", str(tmp_path))
-    monkeypatch.setitem(settings.resolved_encryption_key.__globals__, "_SECRETS_FOLDER", str(tmp_path / "secrets"))
+    monkeypatch.setattr(settings, "encryption_key_file", str(tmp_path / "secrets" / "encryption_key"))
     monkeypatch.delenv("LETTA_ENCRYPTION_KEY", raising=False)
-    monkeypatch.delenv("LETTA_ENCRYPTION_KEY_FILE", raising=False)
     return tmp_path
 
 
 def _fake_db(monkeypatch, module):
     """The same shape the CAS tests fake: db_registry.async_session() yields
     a session whose execute answers the scan's statements with empty tables."""
-    import contextlib
     import re
 
     import sqlalchemy
@@ -101,8 +93,7 @@ def test_the_reencrypt_guard_accepts_the_managed_key_file(managed_key_dir, monke
     runner = CliRunner()
     result = runner.invoke(secrets_cli.secrets_app, [])
     assert result.exit_code == 0, (
-        "the reencrypt dry run must accept the managed key file "
-        f"(exit {result.exit_code}; output: {result.output[:400]})"
+        f"the reencrypt dry run must accept the managed key file (exit {result.exit_code}; output: {result.output[:400]})"
     )
     assert "scan:" in result.output
 
@@ -114,7 +105,7 @@ def test_the_reencrypt_guard_still_refuses_without_any_key(managed_key_dir, monk
     from letta.settings import settings
 
     monkeypatch.setattr(settings, "encryption_key", None)
-    (managed_key_dir / "secrets" / "encryption_key").unlink()
+    monkeypatch.setattr(settings, "encryption_key_file", None)
     _fake_db(monkeypatch, secrets_cli)
 
     runner = CliRunner()

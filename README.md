@@ -2,7 +2,7 @@
 
 Theta is an independently maintained fork of [Letta's V1 API server](https://github.com/letta-ai/letta). Letta retired the V1 server in August 2026 and moved its active development to Letta Code, a different architecture. QFunction maintains this V1 lineage for self-hosted use with local models, including its security fixes. There are no upstream merges.
 
-> **Theta was called Letta Local until version 0.16.44.** Your settings (`LETTA_…`), the volume `/data/letta`, the database and the `letta` command keep their names, so an existing installation doesn't have to be changed for the new name. The image has a new address: `ghcr.io/qfunction-ai/theta`.
+> **Theta was called Letta Local until version 0.16.44.** Your settings (`LETTA_…`) and the `letta` command keep their names. The image has a new address: `ghcr.io/qfunction-ai/theta`.
 
 Theta gives agents memory, tools and conversations that last, and runs them on model servers of your own: Ollama, vLLM, SGLang, LocalAI, llama.cpp, MLX, or any server with an OpenAI-compatible API. It needs no cloud API key.
 
@@ -409,18 +409,18 @@ All settings are environment variables. These matter most, next to the ones abov
 
 The secrets in the database (agent variables, provider keys, MCP tokens) are encrypted with one key. The server doesn't start without it. Nothing else is encrypted: messages, memory, files and tool results are stored as plain text. Encrypt the disk and the backups.
 
-- **Where the key comes from:** `LETTA_ENCRYPTION_KEY`, or the file named by `LETTA_ENCRYPTION_KEY_FILE`. If both are set they must hold the same key. The published image makes its own key on the first start, in `/data/letta/keys/encryption_key`, and never replaces it.
-- **The key can't be changed** in this release. With a different key a source install doesn't start, and the image answers every request with a 503 and the reason `key_mismatch`. This check needs the value that `theta deployment preflight` writes; the image does that by itself.
-- **If you lose it,** you lose the stored secrets and nothing else. `docker exec <container> theta deployment key-reset --discard-secrets --yes` removes them. Then restart the container, and enter them again.
+- **Where the key comes from:** `LETTA_ENCRYPTION_KEY`, or the file named by `LETTA_ENCRYPTION_KEY_FILE`. If both are set they must hold the same key. The containers make their own key on the first start, in the volume `theta-keys`, and never replace it.
+- **The key can't be changed** in this release. With a different key the server doesn't start. In the containers, `theta-migrate` says so and ends, and nothing after it starts. This check needs the value that `theta deployment preflight` writes; `theta-migrate` does that by itself.
+- **If you lose it,** you lose the stored secrets and nothing else. In the folder `deploy`, `docker compose run --rm theta-migrate theta deployment key-reset --discard-secrets --yes` removes them. Then start the containers, and enter the secrets again.
 - **Without a key:** `LETTA_ALLOW_PLAINTEXT_SECRETS`, set to `true`, stores secrets as plain text. It is refused on a database that is encrypted already.
 
 ### Turning on encryption on an existing install
 
-Older versions could store secrets as plain text. Back up the database, set a key and restart. The image and the compose stack then encrypt the old secrets by themselves. After a source install, run `theta deployment preflight` once. If it reports secrets that it can't judge, enter those again. You can't go back to an older version afterwards, except by restoring the backup. The details are in [docs/backup-restore.md](docs/backup-restore.md#turning-on-encryption-on-an-existing-install).
+Older versions could store secrets as plain text. Back up the database, set a key and restart. The containers then encrypt the old secrets by themselves. After a source install, run `theta deployment preflight` once. If it reports secrets that it can't judge, enter those again. You can't go back to an older version afterwards, except by restoring the backup. The details are in [docs/backup-restore.md](docs/backup-restore.md#turning-on-encryption-on-an-existing-install).
 
 ## Backup and restore
 
-Back up three things: the database, the volume `/data/letta`, and the encryption key. In the published image the key is the file `/data/letta/keys/encryption_key`; leave the folder `keys/` out of the archive of the volume, and keep it in a **separate** place, so that one stolen archive never holds the data and the key. The steps are in [docs/backup-restore.md](docs/backup-restore.md), and a script in `scripts/smoke/` tests them.
+Back up four volumes: `theta-database`, `theta-keys`, `theta-state` and `theta-agent-files`. Keep the one with the keys in a **separate** place, so that one stolen archive never holds the data and the key. The steps are in [docs/backup-restore.md](docs/backup-restore.md).
 
 ## The OWASP Top 10 lists
 

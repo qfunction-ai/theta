@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -70,26 +71,19 @@ def test_background_work_keeps_its_app():
     assert re.search(r"LettaAgentBatch\((?:(?!\n {16}\)).)*principal_id=batch_row\.principal_id", the_batches, re.S)
 
 
-def _the_redis_command():
-    """The configuration of the Redis of the product comes through its
-    input, so that the password is in no list of processes."""
-    the_text = (ROOT / "deploy" / "compose.yaml").read_text()
-    m = re.search(r"command: \[(.*?)\]", the_text[the_text.index("theta-redis:") :], re.S)
-    assert m, "the product's file has no command for its Redis"
-    return m.group(1)
-
-
-def test_the_built_in_redis_writes_no_file():
-    command = _the_redis_command()
-    assert "save" in command and "\\\"\\\"" in command, command
-    # the password comes from the file, not from the arguments of a command
-    assert "cat /secrets/redis" in command, command
-
-
 @pytest.mark.skipif(not shutil.which("redis-server"), reason="needs redis-server")
-def test_the_built_in_redis_saves_nothing_when_it_runs(tmp_path):
-    (tmp_path / "redis.conf").write_text(_the_redis_command() + "\nport 0\nunixsocket redis.sock\n")
-    the_server = subprocess.Popen(["redis-server", "redis.conf"], cwd=tmp_path, stdout=subprocess.DEVNULL)
+def test_the_redis_of_the_containers_saves_nothing_when_it_runs(tmp_path):
+    """Its own command from the Compose file, with other places for the files."""
+    the_command = yaml.safe_load((ROOT / "deploy/compose.yaml").read_text())["services"]["theta-redis"]["command"][2]
+    (tmp_path / "word").write_text("a-password-for-the-test")
+    for before, after in {
+        "dir /tmp'": f"dir {tmp_path}'; echo 'port 0'; echo 'unixsocket {tmp_path}/redis.sock'",
+        "/secrets/redis": str(tmp_path / "word"),
+        "exec valkey-server": "exec redis-server",
+    }.items():
+        assert before in the_command
+        the_command = the_command.replace(before, after)
+    the_server = subprocess.Popen(["sh", "-c", the_command], cwd=tmp_path, stdout=subprocess.DEVNULL)
 
     def _ask(*some_words):
         the_environment = {"REDISCLI_AUTH": "a-password-for-the-test", "PATH": "/usr/bin:/bin:/usr/local/bin"}

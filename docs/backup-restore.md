@@ -6,7 +6,7 @@ Theta keeps state in four volumes. A backup needs all four.
 |---|---|---|
 | The database | Its own container, with the volume `theta-database`. An external Postgres: wherever `LETTA_PG_URI` points. | Agents, memory, messages, tools, providers, policies, and secrets (stored encrypted — since v0.16.44 an encryption key is required). |
 | The keys and the passwords | The volume `theta-keys`, in the container of the setup: `/secrets`. | The encryption key and the passwords of the server and of the database. **Back up this volume as a separate artefact** — see below. Without the key, the secrets in a restored database can't be decrypted. |
-| The state of the server | The volume `theta-state`: `/data/theta` in the server's container. | The file `RESTORED`, the counter `restore-check.json`, and the server's own folder. **After a restore this volume is empty, and the app credentials that were revoked would work again at once** — see below. |
+| The state of the server | The volume `theta-state`: `/data/theta` in the server's container. | The server's own folder, with the counter `restore-check.json`. Its archive also holds the file `RESTORED`: **without it, app credentials that were revoked after the backup would work again after a restore** — see below. |
 | The agents' files | The volume `theta-agent-files`: `/data/agent-files` in the server's container. | Agent files and the tool execution directory. |
 
 Docker keeps a named volume until somebody removes it, for example with `docker compose down -v`. **That removes the data with it.**
@@ -17,7 +17,8 @@ Since v0.16.44 an encryption key is required: without one the server refuses to 
 
 1. `LETTA_ENCRYPTION_KEY` in the environment;
 2. the file named by `LETTA_ENCRYPTION_KEY_FILE`;
-3. in the containers, the generated file `/secrets/encryption_key` (created by the first container, mode 0400 inside a 0700 directory, owned by root, and reused on every later start — never replaced).
+
+In the containers it's always the second: the first container makes the key once, keeps it in the volume `theta-keys` (mode 0400 inside a 0700 directory, owned by root), and never replaces it.
 
 The containers generate what you would otherwise have to manage. Never put the key and the data in the same archive: one stolen file must not hold both.
 
@@ -30,15 +31,15 @@ With the stack stopped, so that nothing writes while the archives are made:
 ```bash
 docker compose -f deploy/compose.yaml -f deploy/compose.override.yaml stop
 # the keys: one archive, on its own
-docker run --rm --entrypoint sh -v <keys-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/keys.tgz -C /v ."
+docker run --rm --user 0:0 --entrypoint sh -v <keys-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/keys.tgz -C /v ."
 # the database, with the stack still stopped
-docker run --rm --entrypoint sh -v <database-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/database.tgz -C /v ."
+docker run --rm --user 0:0 --entrypoint sh -v <database-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/database.tgz -C /v ."
 # the state of the server, with the file RESTORED in the archive: a server
 # that finds it knows that it was put back. It goes into the archive only,
 # never into the live volume.
-docker run --rm --entrypoint sh -v <state-volume>:/v:ro -v "$PWD":/b <image> -c   "mkdir -p /tmp/m && date -u +%FT:%T.%NZ > /tmp/m/RESTORED && tar czf /b/state.tgz -C /v . -C /tmp/m ./RESTORED"
+docker run --rm --user 0:0 --entrypoint sh -v <state-volume>:/v:ro -v "$PWD":/b <image> -c "mkdir -p /tmp/m && date -u +%FT%T.%NZ > /tmp/m/RESTORED && tar czf /b/state.tgz -C /v . -C /tmp/m ./RESTORED"
 # the agents' files
-docker run --rm --entrypoint sh -v <agent-files-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/agent-files.tgz -C /v ."
+docker run --rm --user 0:0 --entrypoint sh -v <agent-files-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/agent-files.tgz -C /v ."
 docker compose -f deploy/compose.yaml -f deploy/compose.override.yaml start
 ```
 
@@ -46,16 +47,18 @@ You now hold four archives: `keys.tgz`, `database.tgz`, `state.tgz` and `agent-f
 
 ## The order in which they come back
 
+**Start nothing before all four are back.** A server that starts without the file `RESTORED` lets every credential of the backup in.
+
 1. **The keys.** Create the empty volume, untar `keys.tgz` into it preserving ownership (`tar xzpf`), and keep the modes: 0700 for the folder, 0400 for the file, owned by root. **Do not set `LETTA_ENCRYPTION_KEY`** when the key file is restored — the file is reused as-is. If you do set one, it must hold the **same** key as the file: a different key is a key-resolution refusal — the migration stops with its error code and the server stops with an error naming both key sources.
-2. **The database.** Create the empty volume, untar `database.tgz` into it, and start the stack: the migration runs at the start, and it writes the check row for the key.
+2. **The database.** Create the empty volume, and untar `database.tgz` into it.
 3. **The state of the server.** Create the empty volume and untar `state.tgz` into it. The file `RESTORED` comes back with it, and the server sees it at its start: **every app credential waits for a person**, also those that were revoked after the backup was made. See "After a restore" below.
 4. **The agents' files.** Create the empty volume and untar `agent-files.tgz` into it. The server may run without them, but the agents' files are gone until they are back.
 
-Start the **same image version**. Upgrade afterwards in the usual way: the migrations run at the start.
+Then start the **same image version**. Upgrade afterwards in the usual way: the migrations run at the start.
 
 ## External Postgres
 
-Use your database's normal backup (`pg_dump -Fc`, or your managed service's snapshots), plus the volume of the agents' files, plus `keys.tgz` or your copy of `LETTA_ENCRYPTION_KEY`. Always restore into a **new, empty** database, never into one that already holds tables: the audit log has a schema of its own, which stays when you drop the others, and events that are loaded into an existing log get the wrong time. Then start Theta against the restored database with the same key; the migrations run at the start.
+Use your database's normal backup (`pg_dump -Fc`, or your managed service's snapshots), plus the volumes of the server's state (with the file `RESTORED`: the `state.tgz` command above) and of the agents' files, plus `keys.tgz` or your copy of `LETTA_ENCRYPTION_KEY`. Always restore into a **new, empty** database, never into one that already holds tables: the audit log has a schema of its own, which stays when you drop the others, and events that are loaded into an existing log get the wrong time. Then start Theta against the restored database with the same key; the migrations run at the start.
 
 ## After a restore: app credentials wait for a person
 
@@ -105,7 +108,7 @@ own records before you confirm. Also look at the organization: if you took one a
 volumes, or a copied volume:
 
 ```bash
-docker run --rm --entrypoint sh -v <state-volume>:/v <image> -c "date -u +%FT%T.%NZ > /v/RESTORED"
+docker run --rm --user 0:0 --entrypoint sh -v <state-volume>:/v <image> -c "date -u +%FT%T.%NZ > /v/RESTORED"
 ```
 
 If you move a server on purpose and nothing was revoked meanwhile, you can delete the file from the volume before the start.
@@ -121,12 +124,10 @@ or empty data volume; a database that was put back by five minutes or less; and 
 If the key is lost, only the stored secrets are lost: agents, memory, messages, tools and policies are unaffected — they are not encrypted with it. The recovery is:
 
 ```bash
-docker exec <container> theta deployment key-reset --discard-secrets --yes
+cd deploy && docker compose run --rm theta-migrate theta deployment key-reset --discard-secrets --yes
 ```
 
-which discards every stored secret (a dry run without `--yes` prints counts per table/column) and writes a fresh key check. Restart the container after it, and re-enter the secrets through the API. Anything still running re-encrypts new writes with the current key.
-
-In images before 0.16.45 the command is `letta deployment key-reset`.
+which discards every stored secret (a dry run without `--yes` prints counts per table/column) and writes a fresh key check. It has a container of its own, because the server doesn't start with another key. Start the containers after it, and re-enter the secrets through the API. Anything still running re-encrypts new writes with the current key.
 
 ## Rolling back to v0.16.43
 
