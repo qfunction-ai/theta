@@ -279,7 +279,7 @@ def check_secrets(container, name, wrong):
             continue
         if key in FROM_OUTSIDE:
             continue
-        if key.endswith("_FILE") or key == "THETA_SECRETS":  # places
+        if key.endswith("_FILE"):  # places
             continue
         if any(word in key for word in SECRET):
             wrong(f"{name}: the variable {key} holds a secret")

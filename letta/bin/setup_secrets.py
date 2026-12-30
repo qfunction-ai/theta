@@ -101,12 +101,12 @@ def new_secrets():
 
 def folders():
     """The folder of the secrets, and what stands in the six folders. Everything is looked at once here, so that no function has to look again."""
-    place = os.environ.get("THETA_SECRETS", "")
+    place = os.environ.get("THETA_SETUP_FOLDER", "")
     if not place:
-        refuse("THETA_SECRETS is not set.")
+        refuse("THETA_SETUP_FOLDER is not set.")
     folder = Path(place)
     if not folder.is_dir():
-        refuse(f"THETA_SECRETS ({folder}) is not a folder.")
+        refuse(f"THETA_SETUP_FOLDER ({folder}) is not a folder.")
     listing = {}
     for name in ("keys", *WHO_GETS_WHAT):
         path = folder / name

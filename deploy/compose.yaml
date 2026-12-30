@@ -26,7 +26,7 @@ services:
     mem_limit: 128m
     command: [python, -I, /app/letta/bin/setup_secrets.py]
     environment:
-      THETA_SECRETS: ${THETA_SECRETS_FOLDER:-/secrets}
+      THETA_SETUP_FOLDER: /secrets
       THETA_UIDS: '{"server": 21001, "audit": 21002, "migrate": 21003, "database": 999, "redis": 999}'
     volumes:
       - theta-keys:/secrets/keys
@@ -51,7 +51,7 @@ services:
     environment:
       POSTGRES_USER: theta_owner
       POSTGRES_DB: theta
-      POSTGRES_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/secrets}/database_owner
+      POSTGRES_PASSWORD_FILE: /secrets/database_owner
       POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
     volumes: ["theta-database:/var/lib/postgresql/data", "theta-secrets-database:/secrets:ro"]
     networks: [theta-data]
@@ -87,10 +87,10 @@ services:
       LETTA_PG_PORT: "5432"
       LETTA_PG_DB: theta
       LETTA_PG_USER: theta_owner
-      LETTA_PG_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/secrets}/database_owner
-      LETTA_PG_SERVER_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/secrets}/database_server
-      LETTA_PG_AUDIT_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/secrets}/database_audit
-      LETTA_ENCRYPTION_KEY_FILE: ${THETA_SECRETS_FOLDER:-/secrets}/encryption_key
+      LETTA_PG_PASSWORD_FILE: /secrets/database_owner
+      LETTA_PG_SERVER_PASSWORD_FILE: /secrets/database_server
+      LETTA_PG_AUDIT_PASSWORD_FILE: /secrets/database_audit
+      LETTA_ENCRYPTION_KEY_FILE: /secrets/encryption_key
       LETTA_DIR: /tmp/letta
     volumes: ["theta-secrets-migrate:/secrets:ro"]
     networks: [theta-data]
@@ -106,11 +106,11 @@ services:
       LETTA_PG_PORT: "5432"
       LETTA_PG_DB: theta
       LETTA_PG_USER: theta_server_theta
-      LETTA_PG_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/secrets}/database_server
+      LETTA_PG_PASSWORD_FILE: /secrets/database_server
       LETTA_REDIS_HOST: theta-redis
-      LETTA_REDIS_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/secrets}/redis
-      LETTA_SERVER_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/secrets}/admin
-      LETTA_ENCRYPTION_KEY_FILE: ${THETA_SECRETS_FOLDER:-/secrets}/encryption_key
+      LETTA_REDIS_PASSWORD_FILE: /secrets/redis
+      LETTA_SERVER_PASSWORD_FILE: /secrets/admin
+      LETTA_ENCRYPTION_KEY_FILE: /secrets/encryption_key
       LETTA_DIR: /data/theta
       LETTA_FILE_PERSISTENCE_AGENT_FILES_DIR: /data/agent-files
       LETTA_LANDLOCK_TCP_CONNECT_PORTS: ${LETTA_LANDLOCK_TCP_CONNECT_PORTS:-}
@@ -175,7 +175,7 @@ services:
       LETTA_PG_PORT: "5432"
       LETTA_PG_DB: theta
       LETTA_PG_USER: theta_audit_theta
-      LETTA_PG_PASSWORD_FILE: ${THETA_SECRETS_FOLDER:-/secrets}/database_audit
+      LETTA_PG_PASSWORD_FILE: /secrets/database_audit
       LETTA_DIR: /tmp/letta
       THETA_AUDIT_FOLDER: /data/audit
     volumes: ["theta-secrets-audit:/secrets:ro", "theta-audit-state:/data/audit"]

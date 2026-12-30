@@ -359,7 +359,7 @@ def test_no_password_in_a_command(services):
 def test_the_setup_knows_the_same_users(services):
     uids = json.loads(env_of(services["theta-setup"])["THETA_UIDS"])
     assert uids == {"server": 21001, "audit": 21002, "migrate": 21003, "database": 999, "redis": 999}
-    base = env_of(services["theta-setup"])["THETA_SECRETS"]
+    base = env_of(services["theta-setup"])["THETA_SETUP_FOLDER"]
     assert {v: p for v, (p, _) in mounts_of(services["theta-setup"]).items()} == {
         "theta-keys": f"{base}/keys", **{f"theta-secrets-{n}": f"{base}/{n}" for n in ("server", "migrate", "audit", "database", "redis")}
     }  # fmt: skip

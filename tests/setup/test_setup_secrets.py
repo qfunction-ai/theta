@@ -35,7 +35,7 @@ class Place:
 
     def start(self, only_chown=False, **more):
         uids = {name: uid if ROOT else os.getuid() for name, uid in UIDS.items()}
-        env = {"PATH": os.environ["PATH"], "THETA_SECRETS": str(self.folder), "THETA_UIDS": json.dumps(uids), **more}
+        env = {"PATH": os.environ["PATH"], "THETA_SETUP_FOLDER": str(self.folder), "THETA_UIDS": json.dumps(uids), **more}
         command = [sys.executable, "-I", str(PROGRAM)]
         if only_chown:
             command = ["setpriv", "--bounding-set", "-all,+chown", "--inh-caps", "-all", "--no-new-privs", *command]
@@ -199,7 +199,7 @@ def test_a_start_that_was_interrupted(place, tmp_path):
             uids = json.dumps({n: u if ROOT else os.getuid() for n, u in UIDS.items()})
             subprocess.run(
                 [sys.executable, "-I", str(broken)],
-                env={"PATH": os.environ["PATH"], "THETA_SECRETS": str(folder), "THETA_UIDS": uids},
+                env={"PATH": os.environ["PATH"], "THETA_SETUP_FOLDER": str(folder), "THETA_UIDS": uids},
                 capture_output=True,
                 timeout=30,
             )
