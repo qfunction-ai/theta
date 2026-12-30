@@ -829,6 +829,10 @@ class OpenAIClient(LLMClientBase):
                     # Provider doesn't support structured output - ensure strict is False
                     tool.function.strict = False
         request_data = data.model_dump(exclude_unset=True)
+        if not request_data.get("tools"):
+            # Left out, not sent as null: some versions of vLLM read "tool_choice": null as "auto", and then an answer in a form isn't held to it
+            for the_field in ("tools", "tool_choice"):
+                request_data.pop(the_field, None)
 
         # v0.16.36: Ollama (and some local servers) ignore max_completion_tokens
         # on /v1/chat/completions and honor only the legacy max_tokens (live A/B on
