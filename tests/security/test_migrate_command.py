@@ -201,7 +201,7 @@ def test_two_at_once(empty, folder, tmp_path):
     [r.end(0) for r in both]
 
 
-@pytest.mark.parametrize("version", ["ffffffffffff", "0a1b2c3d4e5f", os.urandom(6).hex()])
+@pytest.mark.parametrize("version", ["ffffffffffff", "0a1b2c3d4e5f", os.urandom(6).hex()], ids=["the highest", "a later one", "any other"])
 def test_a_newer_database(empty, migrate, version):
     """Any version that this program has no file for."""
     migrate()

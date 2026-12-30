@@ -467,4 +467,14 @@ def test_nothing_is_left_behind(toy, tmp_path):
     base = _base(toy)
     toy.commit({"tests/reviewer/test_r2.py": PRE_FAIL}, "work")
     assert toy.push(base, more={"TMPDIR": str(tmp_path / "t")}).returncode == 1
-    assert [p.name for p in (tmp_path / "t").iterdir() if not p.name.startswith("pytest-of")] == []
+    # what `mktemp` makes; other programs leave files of their own there
+    assert [p.name for p in (tmp_path / "t").iterdir() if p.name.startswith("tmp.")] == []
+
+
+def test_the_tests_that_the_groups_see_differently_are_named(toy):
+    text = "import os, pytest\n@pytest.mark.parametrize('n', [os.getpid()])\ndef test_other(n):\n    pass\n"
+    base = toy.commit({"tests/test_v041_a.py": PASS_T, "tests/reviewer/test_other.py": text}, "base")
+    toy.commit({"a.py": "A = 1\n"}, "work")
+    r = toy.push(base)
+    (line,) = [line for line in r.stderr.splitlines() if line.startswith("the groups of tests don't add up")]
+    assert r.returncode == 1 and "test_other.py::test_other[" in line and "test_ok" not in line

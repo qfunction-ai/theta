@@ -171,7 +171,8 @@ if not everything:
     print("no tests ran")
     sys.exit(5)
 if any(s["all"] != everything for s in said) or sorted(i for s in said for i in s["mine"]) != list(range(len(everything))):
-    print("the groups of tests don't add up to all tests")
+    seen = collections.Counter(name for s in said for name in set(s["all"]))
+    print("the groups of tests don't add up to all tests. Not seen by each of them:", [n for n in seen if seen[n] < len(said)][:6])
     sys.exit(3)
 for code, s in zip(codes, said):
     if code != s["exit"] or not (code in (0, 1) or (code == 5 and not s["mine"])) or s["ran"] != len(s["mine"]):
