@@ -10,11 +10,10 @@
 # and the time. What's there already stays: a night that works leaves the older backups
 # alone, and a night that fails leaves everything alone too.
 #
-# The data of a backup is four archives, each encrypted to one recipient with `age`: the
-# database, the state of the server, the files of the agents, and the keys of Theta. The file
-# of the keys holds the SHA-256 of the four parts, so that parts of two backups can't be
-# mixed. The keys of Theta are in their own archive, so that the owners and the rights come
-# back by themselves.
+# The folder holds three archives, each encrypted with `age`: the database, the state of the
+# server, and the files of the agents. The file of the keys is one more archive, for another
+# recipient: the volume with Theta's keys, and the SHA-256 of the three, so that parts of two
+# backups can't be mixed.
 #
 # Everything goes through pipes: nothing that isn't encrypted ever touches a disk, and no
 # secret stands in a command. A backup gets its name only when it is complete.
@@ -38,6 +37,7 @@ readonly THE_PARTS="${PART_DATABASE} ${PART_STATE} ${PART_FILES}"
 # The temporary names, and what they are: only these go away after a failure.
 THE_TEMPORARY_FOLDER=""
 THE_TEMPORARY_FILE=""
+HALF_FILLED=""
 
 die() {
   echo "$SCRIPT_NAME: $*" >&2
@@ -52,16 +52,17 @@ say() {
 on_exit() {
   [ -n "${THE_TEMPORARY_FOLDER}" ] && rm -rf "${THE_TEMPORARY_FOLDER}"
   [ -n "${THE_TEMPORARY_FILE}" ] && rm -f "${THE_TEMPORARY_FILE}"
+  [ -n "${HALF_FILLED}" ] && echo "$SCRIPT_NAME: the volumes are half filled. Remove them (docker compose down -v), make them again, and start over" >&2
   return 0
 }
 trap on_exit EXIT
 
 # --- the containers of the project -----------------------------------------------------------------------------------------
 
-# The container of a service, by the labels Compose gave it.
+# The container of a service, by the labels Compose gave it. One that `docker compose run` made for a moment isn't it.
 the_container() {
   local found
-  found="$(docker ps -a --filter "label=com.docker.compose.project=${PROJECT}" --filter "label=com.docker.compose.service=${1}" --format '{{.ID}}')"
+  found="$(docker ps -a --filter "label=com.docker.compose.oneoff=False" --filter "label=com.docker.compose.project=${PROJECT}" --filter "label=com.docker.compose.service=${1}" --format '{{.ID}}')"
   [ -n "${found}" ] || die "the project ${PROJECT} has no container of ${1}"
   echo "${found}" | head -1
 }
@@ -172,15 +173,15 @@ sha256_of() {
 # The archive of one volume: the contents of the volume, read only, as a tar on the standard
 # output. With a marker beside it, for the state: the file RESTORED tells the server that it
 # was put back, and it is written while the backup is made, so that nobody can forget it at a
-# restore.
+# restore. The server keeps running, so a file can change while it is read: tar then ends with 1,
+# and only from 2 on something is wrong.
 tar_of_volume() {
   local volume="$1" marker="${2:-}"
   if [ -n "${marker}" ]; then
-    # the marker is written into a small tmpfs: the root file system of
-    # the helper is read-only, and the volume is read-only too
-    read_a_volume "${volume}" /v "mkdir -p /tmp/m && date -u +%FT%T.%NZ > /tmp/m/${marker} && exec tar cf - -C /v . -C /tmp/m ./${marker}"
+    # one that lies in the volume from an earlier restore stays out. Without the "./", so that this doesn't hit the new one
+    read_a_volume "${volume}" /v "mkdir -p /tmp/m && date -u +%FT%T.%NZ > /tmp/m/${marker} && { tar cf - --exclude ./${marker} -C /v . -C /tmp/m ${marker} || [ \$? = 1 ]; }"
   else
-    read_a_volume "${volume}" /v "exec tar cf - -C /v ."
+    read_a_volume "${volume}" /v "tar cf - -C /v . || [ \$? = 1 ]"
   fi
 }
 
@@ -225,46 +226,30 @@ create() {
 
   # the name of this backup: the project and the time. It has a temporary
   # name until all of it is complete.
-  local what folder file temporary_folder temporary_file body part
+  local what folder file temporary_folder temporary_file part
   what="${PROJECT}-$(date -u +%Y%m%dT%H%M%SZ)"
   folder="${TO}/${what}"; file="${KEYS_TO}/${what}.age"
-  temporary_folder="${folder}.partial"; temporary_file="${file}.partial"; body="${file}.body"
+  temporary_folder="${folder}.partial"; temporary_file="${file}.partial"
   THE_TEMPORARY_FOLDER="${temporary_folder}"
   THE_TEMPORARY_FILE="${temporary_file}"
 
   mkdir -p "${temporary_folder}"
   chmod 700 "${temporary_folder}"
 
-  # the four parts, each through a pipe: the file has its name only when the archive is whole
+  # the three parts, each through a pipe: the file has its name only when the archive is whole
   write_part "${temporary_folder}/${PART_DATABASE}" "${RECIPIENT}" dump_the_database || die "the database could not be backed up"
   write_part "${temporary_folder}/${PART_STATE}" "${RECIPIENT}" tar_of_volume "$(the_volume "${SERVICE_SERVER}" /data/theta)" RESTORED || die "the state could not be backed up"
   write_part "${temporary_folder}/${PART_FILES}" "${RECIPIENT}" tar_of_volume "$(the_volume "${SERVICE_SERVER}" /data/agent-files)" || die "the files could not be backed up"
 
-  # the file of the keys: the fingerprints of the three parts, and the
-  # keys of Theta themselves - encrypted to the keys' recipient, so that
-  # whoever has the data cannot read them
-  local work="${body}.work"
-  rm -rf "${work}"
-  mkdir -p "${work}"
+  # the file of the keys: the volume with Theta's keys, and the fingerprints beside them. Nothing of it lies in the clear
   {
-    echo "# The fingerprints of the parts of this backup."
     for part in ${THE_PARTS}; do
-      echo "${part} $(sha256_of "${temporary_folder}/${part}")"
+      echo "$(sha256_of "${temporary_folder}/${part}") ${part}"
     done
-  } > "${work}/fingerprints.txt"
-  chmod 600 "${work}/fingerprints.txt"
-  # the keys of Theta never lie in the clear: the archive of the volume is
-  # encrypted on its own, and only the encrypted form touches the disk
-  tar_of_volume "$(the_volume "${SERVICE_SETUP}" /secrets/keys)" | age -r "${KEYS_RECIPIENT}" -o "${work}/keys.age" || die "the keys of Theta could not be read"
-  chmod 600 "${work}/keys.age"
-  # the file of the keys is one file: a tar of the two
-  tar -cf "${body}" -C "${work}" fingerprints.txt keys.age || die "the file of the keys could not be written"
-  rm -rf "${work}"
-  if ! age -r "${KEYS_RECIPIENT}" -o "${temporary_file}" "${body}"; then
-    rm -f "${body}"
-    die "the file of the keys could not be written"
-  fi
-  rm -f "${body}"
+  } | docker run --rm -i --network none --read-only --cap-drop ALL --cap-add DAC_READ_SEARCH --security-opt no-new-privileges:true \
+        --user 0:0 --entrypoint sh --tmpfs /tmp:size=1m,mode=1777 -v "$(the_volume "${SERVICE_SETUP}" /secrets/keys):/v:ro" "$(the_image)" \
+        -c "cat > /tmp/fingerprints.txt && tar cf - -C /v . -C /tmp ./fingerprints.txt" \
+    | age -r "${KEYS_RECIPIENT}" -o "${temporary_file}" || die "the file of the keys could not be written"
   chmod 600 "${temporary_file}"
 
   # all of it is there: the names are the real ones now
@@ -303,13 +288,13 @@ check_the_backup() {
 
   # the identity of the keys opens the file of the keys
   local keys
-  keys="$(age -d -i "${KEYS_IDENTITY}" "${KEYS_FILE}" 2>/dev/null)" \
+  keys="$(age -d -i "${KEYS_IDENTITY}" "${KEYS_FILE}" | tar xOf - ./fingerprints.txt)" \
     || die "the file of the keys does not open with this identity"
 
   # the fingerprints of the parts are those of the file: parts of two backups can't be mixed
   local line want have
   for line in ${THE_PARTS}; do
-    want="$(printf '%s\n' "${keys}" | awk -v n="${line}" '$1 == n {print $2}')"
+    want="$(printf '%s\n' "${keys}" | awk -v n="${line}" '$2 == n {print $1}')"
     [ -n "${want}" ] || die "the file of the keys does not name the part ${line}"
     have="$(sha256_of "${DATA}/${line}")"
     [ "${want}" = "${have}" ] || die "the part ${line} is not the one of the file of the keys"
@@ -317,7 +302,7 @@ check_the_backup() {
 
   # the identity of the data opens every part
   for part in ${THE_PARTS}; do
-    age -d -i "${IDENTITY}" "${DATA}/${part}" >/dev/null 2>&1 \
+    age -d -i "${IDENTITY}" "${DATA}/${part}" >/dev/null \
       || die "the part ${part} does not open with this identity"
   done
   say "the backup is whole"
@@ -325,9 +310,11 @@ check_the_backup() {
 
 # --- putting it back ------------------------------------------------------------------------------------------------------
 
-# Is the volume empty? A volume that holds something is an installation that is not empty.
-volume_is_empty() {
-  [ -z "$(read_a_volume "$1" /v "ls -A /v")" ]
+# Nothing is ever overwritten. A volume that can't be read counts as one that isn't empty.
+has_to_be_empty() {
+  local content
+  content="$(read_a_volume "$1" /v "ls -A /v")" || die "the volume ${1} can't be read. Nothing was changed"
+  [ -z "${content}" ] || die "the volume ${1} is not empty. This installation has been used, and it is never overwritten"
 }
 
 # The archive of one part, into one volume, as it was: the owners and the rights come with it.
@@ -367,29 +354,15 @@ restore() {
   for container in $(the_containers); do
     for volume in $(docker inspect -f '{{range .Mounts}}{{.Name}}{{"\n"}}{{end}}' "${container}"); do
       [ -n "${volume}" ] || continue
-      volume_is_empty "${volume}" || die "the volume ${volume} is not empty: this installation is not empty, and it is never overwritten"
+      has_to_be_empty "${volume}"
     done
   done
 
-  # the keys of Theta come out of the file of the keys, which holds them
-  # beside the fingerprints of the parts
-  local the_keys="${DATA}/../.the-keys-of-theta" the_archive="${DATA}/../.the-keys-of-theta.tar"
-  age -d -i "${KEYS_IDENTITY}" "${KEYS_FILE}" > "${the_archive}" || die "the file of the keys does not open"
-  rm -rf "${the_keys}"
-  mkdir -p "${the_keys}"
-  tar -xf "${the_archive}" -C "${the_keys}" || die "the file of the keys does not hold the keys of Theta"
-  rm -f "${the_archive}"
-  local the_key_archive="${the_keys}/keys.age"
-  [ -f "${the_key_archive}" ] || die "the file of the keys does not hold the keys of Theta"
-  # the archive of the volume is encrypted on its own: it is opened here,
-  # and the plain archive goes straight into the volume
-  age -d -i "${KEYS_IDENTITY}" "${the_key_archive}" \
-    | docker run --rm -i --network none --read-only --cap-drop ALL \
-        --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE --security-opt no-new-privileges:true \
-        --user 0:0 --entrypoint sh -v "$(the_volume "${SERVICE_SETUP}" /secrets/keys):/v" \
-        "$(the_image)" -c "tar -xp --numeric-owner -f - -C /v" \
+  # from here on it's half filled if something fails, and whoever restores has to know that
+  HALF_FILLED=yes
+  age -d -i "${KEYS_IDENTITY}" "${KEYS_FILE}" \
+    | fill_a_volume "$(the_volume "${SERVICE_SETUP}" /secrets/keys)" /v "tar -xp --numeric-owner --exclude ./fingerprints.txt -f - -C /v" \
     || die "the keys of Theta could not be put back"
-  rm -rf "${the_keys}"
   docker start "$(the_container "${SERVICE_SETUP}")" >/dev/null
   docker wait "$(the_container "${SERVICE_SETUP}")" >/dev/null
   [ "$(the_exit_code "${SERVICE_SETUP}")" = "0" ] || die "theta-setup did not make the copies of the secrets (exit $(the_exit_code "${SERVICE_SETUP}"))"
@@ -405,7 +378,7 @@ restore() {
     || die "the database could not be put back"
 
   # the migration brings the database to this version and sets the rights of the two others
-  docker start -a "$(the_container "${SERVICE_MIGRATE}")" >/dev/null
+  docker start -a "$(the_container "${SERVICE_MIGRATE}")" >/dev/null || true  # its exit code is looked at below
   [ "$(the_exit_code "${SERVICE_MIGRATE}")" = "0" ] || die "theta-migrate did not run (exit $(the_exit_code "${SERVICE_MIGRATE}"))"
 
   # one line for the audit log: the event is written by the login of the audit process, and
@@ -417,8 +390,9 @@ restore() {
   # the server is not started: whoever restores wants to look first
   docker stop "$(the_container "${SERVICE_DB}")" >/dev/null
 
-  say "the backup is back: the volumes are filled, the database is at this version, and the old credentials wait for a person"
-  say "confirm them with: theta deployment confirm-credentials --keep-all"
+  HALF_FILLED=""
+  say "It's back. Start it with \`docker compose up -d\`. No app gets in until somebody has looked at the list:"
+  say "theta deployment confirm-credentials"
 }
 
 # --- the commands -----------------------------------------------------------------------------------------------------------

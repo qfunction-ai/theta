@@ -13,75 +13,71 @@ Docker keeps a named volume until somebody removes it, for example with `docker 
 
 ## Backups of the containers
 
-`scripts/theta-backup.sh` makes a backup of a running Theta and puts it back. **The backup is encrypted with `age`, and only the public keys are ever on the server.** Two things come out of it, and they are kept apart:
+`scripts/theta-backup.sh` makes an encrypted backup of a running Theta, and puts it back. It needs Docker and [`age`](https://github.com/FiloSottile/age) (`apt install age`, `brew install age`). Each backup has two parts, and they belong in two places:
 
-- a folder with the data: `database.age`, `state.age` and `files.age`, each encrypted to one recipient;
-- one file with the encryption keys of Theta: `keys.age`, encrypted to another recipient. It also holds the SHA-256 of the three parts, so that parts of two backups can't be mixed.
+- **the data:** a folder with the database, the state of the server and the agents' files;
+- **the keys:** one file with Theta's encryption key and passwords, and the checksums of the data.
 
-**Whoever steals the backup, or the place where it lies, must not be able to read anything of it.** And whoever needs it must be able to rely on it: `check` reads everything through, and a restore changes nothing until all of it is right.
+Without the identity for it, neither can be read. And whoever gets the data together with its identity still can't read the stored secrets (agent variables, provider keys, MCP tokens), because those are encrypted with Theta's own key, and that key is in the other file.
 
-### The two identities
+### Two pairs of keys
 
-One identity for the data, one for the keys, and they are never the same person:
-
-```bash
-age-keygen -o ~/theta-data.key      # the recipient of the data goes to the server
-age-keygen -o ~/theta-keys.key      # the recipient of the keys goes somewhere else
-```
-
-**The public key** of each is what the server needs. Put the file of the data's identity on the server, and the file of the keys' identity **somewhere else entirely** — another machine, another account, a safe. The two are never in one place, because one of them alone is enough to read everything.
-
-### Making a backup
-
-The project is the name of your installation (`docker compose -p NAME`):
+Make them **on your own computer, not on the server**:
 
 ```bash
-scripts/theta-backup.sh create --project NAME \
-  --to /backups/theta --recipient "$(grep -o 'age1[0-9a-z]*' ~/theta-data.key | head -1)" \
-  --keys-to /backups/theta-keys --keys-recipient "$(grep -o 'age1[0-9a-z]*' ~/theta-keys.key | head -1)"
+age-keygen -o theta-data.key
+age-keygen -o theta-keys.key
 ```
 
-**Each backup gets a new folder of its own inside `--to`, and a new file in `--keys-to`**, both named after the project and the time. What's there already stays: a night that works leaves the older backups alone, and a night that fails leaves everything alone too. The script prints both names.
+Each file is an identity: whoever has it can read those backups. Each command also prints a public key that begins with `age1`. **Only the two public keys go to the server.** Keep the two identities in two different places that both survive the loss of the server, such as two password managers or two safes. Without them, no backup can be read again.
 
-The folder of the data is mode 0700 and the files in it 0600; the file of the keys is 0600. **The server keeps running.** Nothing that isn't encrypted ever touches a disk, and no secret stands in a command.
-
-### Every night
+### Making one
 
 ```bash
-0 3 * * * /path/to/scripts/theta-backup.sh create --project NAME --to /backups/theta --recipient age1... --keys-to /backups/theta-keys --keys-recipient age1...
+scripts/theta-backup.sh create --project deploy \
+  --to /backups/theta --recipient age1… \
+  --keys-to /backups/theta-keys --keys-recipient age1…
 ```
 
-Keep the two folders apart: the data of one night in one place, the file of the keys in another. A backup that nobody has tried to read is not a backup.
+`--project` is the name in the first column of `docker compose ls`. Theta keeps running. Each backup gets a new folder and a new file with the time in their names, and older ones stay. If a step fails, nothing of the new one is left, and the script ends with an error.
 
-### Checking one on another machine
+For one every night, put it into the crontab of an account that may use Docker:
 
-`check` needs no Docker and no Theta: it reads everything through, and it changes nothing.
+```
+0 3 * * * /opt/theta/scripts/theta-backup.sh create --project deploy --to /backups/theta --recipient age1… --keys-to /backups/theta-keys --keys-recipient age1…
+```
+
+Then **copy the two folders away from the server, to two different places**, and delete old backups there and here when you no longer need them. The script does neither.
+
+### Checking one
+
+On another computer, where the identities may lie. It needs no Docker and changes nothing:
 
 ```bash
-scripts/theta-backup.sh check --data /backups/theta/NAME-20261229T030000Z --identity ~/theta-data.key \
-  --keys /backups/theta-keys/NAME-20261229T030000Z.age --keys-identity ~/theta-keys.key
+scripts/theta-backup.sh check --data theta/deploy-20270131T030000Z --identity theta-data.key \
+  --keys theta-keys/deploy-20270131T030000Z.age --keys-identity theta-keys.key
 ```
 
-It fails, and says why, when a part is missing or cut, when a part is not the one of the file of the keys, or when the identity does not open it. **Run it on another machine, now and then: that is the proof that the backup is readable by the person who needs it.**
+Do it now and then. A backup that nobody has tried to read is only a hope.
 
 ### Putting one back
 
-The installation has to exist, and none of its containers may ever have run — `docker compose -p NAME up --no-start`. Then:
+Use the **same version** of Theta as at the time of the backup, and upgrade afterwards. The containers have to exist, and none may ever have run:
 
 ```bash
-scripts/theta-backup.sh restore --project NAME --data /backups/theta/NAME-20261229T030000Z --identity ~/theta-data.key \
-  --keys /backups/theta-keys/NAME-20261229T030000Z.age --keys-identity ~/theta-keys.key
+cd deploy && docker compose up --no-start && cd ..
+scripts/theta-backup.sh restore --project deploy --data theta/deploy-20270131T030000Z --identity theta-data.key \
+  --keys theta-keys/deploy-20270131T030000Z.age --keys-identity theta-keys.key
+cd deploy && docker compose up -d --wait
 ```
 
-The restore looks at everything first and changes nothing until all of it is right: both identities, every checksum, and that every volume of the installation is empty. **It never overwrites an installation that has run.**
+It looks at everything first, and never overwrites an installation that has been used. If something fails after that, it says that the volumes are half filled and what to do. Remove the identities from the server when you're done.
 
-Then it fills, in this order: the keys, `theta-setup`, the state and the files, the database alone, `theta-migrate`, one line for the audit log. **It starts no server.** If something fails after the first change, it says that the volumes are half filled and what to do: take them away with `docker compose -p NAME down -v` and put the backup back again.
+**Then no app gets in until a person has looked at the list of credentials,** because the backup also brings back those that were revoked after it was made. See [After a restore](#after-a-restore-app-credentials-wait-for-a-person).
 
-**The old credentials wait for a person.** The file `RESTORED` comes back with the state, and the server sees it: every app credential waits until somebody has looked at the list. Confirm them with:
+## Without the script
 
-```bash
-docker compose -p NAME exec -T theta-server theta deployment confirm-credentials --keep-all
-```
+The rest of this page describes the same by hand, for an external database, or if you can't use `age`. **These archives aren't encrypted.**
 
 ## The encryption key
 

@@ -164,8 +164,17 @@ def fresh():
     i.remove()
 
 
-def restore(installation, backup, keys, ok=True, **names):
-    return run("bash", SCRIPT, "restore", "--project", installation.project, *given(backup, keys, **names), ok=ok, **ANYWHERE)
+def restore(installation, backup, keys, ok=True, env=None, **names):
+    where = ANYWHERE | {"env": ANYWHERE["env"] | (env or {})}
+    return run("bash", SCRIPT, "restore", "--project", installation.project, *given(backup, keys, **names), ok=ok, **where)
+
+
+def docker_that(folder, case):
+    """A `docker` in front of the real one, with one more case. The PATH that finds it."""
+    folder.mkdir()
+    (folder / "docker").write_text(f'#!/bin/bash\ncase " $* " in {case} esac\nexec {shutil.which("docker")} "$@"\n')
+    (folder / "docker").chmod(0o755)
+    return {"PATH": f"{folder}:{os.environ['PATH']}"}
 
 
 FILLED = ("theta-keys", "theta-database", "theta-state", "theta-agent-files", "theta-secrets-server", "theta-audit-state")
@@ -325,6 +334,26 @@ def test_one_every_night_and_the_older_ones_stay(used, keys, tmp_path):
     assert [check(a_backup, keys).returncode for a_backup in (first, second)] == [0, 0]
 
 
+def test_files_that_change_while_they_are_read(used, keys, tmp_path):
+    """The server keeps running, and `tar` ends with 1 then. The backup is good all the same."""
+    write = "f=/data/agent-files/busy; head -c 60000000 /dev/zero > $f; for i in $(seq 1 400); do echo x >> $f; sleep 0.02; done; rm $f"
+    busy = threading.Thread(target=lambda: used.compose("exec", "-T", "theta-server", "sh", "-c", write))
+    busy.start()
+    try:
+        assert check(parts(create(used, keys, tmp_path / "b")), keys).returncode == 0
+    finally:
+        busy.join()
+
+
+def test_a_container_that_was_made_for_a_moment_is_not_taken(used, keys, tmp_path):
+    """`docker compose run` leaves one of the same service behind, and that one doesn't run."""
+    used.compose("run", "-d", "--no-deps", "--name", used.project + "-moment", "--entrypoint", "pg_isready", "theta-db")
+    try:
+        assert check(parts(create(used, keys, tmp_path / "b")), keys).returncode == 0
+    finally:
+        run("docker", "rm", "-f", "-v", used.project + "-moment")
+
+
 def test_a_failing_step_in_the_middle_of_a_pipe(used, keys, tmp_path):
     """`pg_dump | age` ends with the success of `age`, whatever happened before it."""
     used.sql("ALTER TABLE public.a_note RENAME TO a_note_2; CREATE VIEW public.a_note AS SELECT 1/0 AS x")
@@ -469,7 +498,7 @@ def test_the_files_belong_to_whom_they_should(back):
 def test_the_rights_in_the_database_are_as_before(used, back):
     question = (
         "SELECT string_agg(c.relname || ' ' || pg_get_userbyid(c.relowner) || ' ' || coalesce(c.relacl::text, ''), E'\\n' ORDER BY n.nspname, c.relname) "
-        "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ('public', 'audit') AND c.relkind IN ('r', 'v')"
+        "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ('public', 'audit') AND c.relkind IN ('r', 'v') AND c.relname <> 'a_note'"  # that one is ours
     )
     functions = (
         "SELECT string_agg(p.proname || ' ' || pg_get_userbyid(p.proowner) || ' ' || p.prosecdef || ' ' || coalesce(p.proacl::text, ''), E'\\n' "
@@ -502,6 +531,16 @@ def test_a_used_installation_is_never_overwritten(used, backup, keys):
             if state == "stopped":
                 used.up()
     assert used.sql("SELECT word FROM public.a_note") == WORD
+
+
+def test_a_volume_that_cannot_be_read_is_not_empty(fresh, backup, keys, tmp_path):
+    done = restore(fresh, backup, keys, ok=False, env=docker_that(tmp_path / "bin", '*" ls -A /v "*) echo "no space left" >&2; exit 125;;'))
+    assert done.returncode != 0 and "no space left" in done.stderr and nothing_happened(fresh)
+
+
+def test_a_restore_that_breaks_off_says_what_to_do(fresh, backup, keys, tmp_path):
+    done = restore(fresh, backup, keys, ok=False, env=docker_that(tmp_path / "bin", '*" pg_restore "*) echo "it broke" >&2; exit 1;;'))
+    assert done.returncode != 0 and "it broke" in done.stderr and "half filled" in done.stderr and "down -v" in done.stderr
 
 
 def test_one_volume_that_is_not_empty_is_enough(fresh, backup, keys):
