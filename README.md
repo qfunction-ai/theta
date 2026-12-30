@@ -333,7 +333,7 @@ Use your server's port, and put the password in `LETTA_SERVER_PASSWORD` first. T
 
 **Settings.** The defaults in the image are right for most uses. A tool is stopped after 180 seconds. To change that, send `{"config": {"block_fork": true, "timeout": 60}}` to `POST /v1/sandbox-config/` with the server password. If you change the paths, keep the default ones in the list, or no tool can start.
 
-**Packages for tools.** Extra Python packages go into a folder that you mount as `/extra-packages` into the container `theta-tools`, with `PYTHONPATH=/extra-packages` set for `theta-server`. Packages that a tool lists in its own requirements are not installed.
+**Packages for tools.** Extra Python packages go into a volume that you mount as `/extra-packages` into the container `theta-tools`. Set `PYTHONPATH=/extra-packages` for `theta-server`, which doesn't need the volume itself. With Docker Desktop, a folder of your computer doesn't work here, because the sandbox can't allow tools to read it. Packages that a tool lists in its own requirements are not installed.
 
 **Connections to providers.** Provider and model HTTP clients do not follow redirects: a redirect is an error. A provider address from an app may not be a loopback, link-local, unspecified or cloud metadata address (Alibaba's 100.100.100.200 included), and is checked again when the model list is refreshed. Other addresses in your own network are allowed, because model servers are often there. Protect your internal services with network rules. Variables that change how an interpreter starts are refused in tool environments; proxy and certificate variables can be set by the operator only.
 
