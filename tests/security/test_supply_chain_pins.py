@@ -51,6 +51,9 @@ def test_the_version_of_python_is_complete_and_the_same_in_both_places():
     for version in installs:
         assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"the version must be complete, got {version}"
     assert len(set(installs)) == 1, f"the Dockerfile names more than one version: {installs}"
+    # the places that name the version name the same one
+    named = set(re.findall(r"3\.12\.\d+", DOCKERFILE))
+    assert named == set(installs), f"the Dockerfile names {named}, and installs {installs}"
 
 
 def test_nothing_is_loaded_from_the_internet_without_a_checksum():
