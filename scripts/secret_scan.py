@@ -27,7 +27,12 @@ PATTERNS = [
     # any driver suffix (+pg8000, +psycopg, +asyncpg); a "***" password is SQLAlchemy's redacted form
     ("db-url-password", r"postgres(?:ql)?(?:\+[a-z0-9_]+)?://[^:@\s/]+:(?!\*\*\*@)[^@\s]+@"),
     ("pgpassword", r"PGPASS" r"WORD=[^\s\"'$]{6,}"),  # split so this file does not match itself
-    ("secret-assign", r"(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY)[A-Z_]*[=:]\s*[^\s$-]\S{5,}"),
+    # a name that ends in _FILE, with the path of a file, holds no secret
+    (
+        "secret-assign",
+        r"(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY)(?![A-Z_]*_FILE[=:]\s*[\"']?(?:\/[a-z0-9_.-]{1,40}){1,8}[\"']?(?:[\s,;)}\]]|$))"
+        r"[A-Z_]*[=:]\s*[^\s$-]\S{5,}",
+    ),
 ]
 
 

@@ -61,6 +61,42 @@ def test_clean_text_passes(tmp_path):
     assert r.returncode == 0, r.stdout
 
 
+# {P}, {S} and {T} stand for the three words, so that no line here looks like a secret itself
+WORDS = {"P": "PASS" + "WORD", "S": "SEC" + "RET", "T": "TO" + "KEN"}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "PG_{P}_FILE: /secrets/database_owner",
+        "A_{T}_FILE='/run/secrets/a.b'",
+        "{{X_{P}_FILE: /secrets/a-b}}",
+        'X_{S}_FILE="/run/x_y_z" more',
+        "{S}_FILE: /s/a_b_c, b",
+    ],
+)
+def test_the_path_of_a_file_is_no_secret(tmp_path, line):
+    assert _scan(tmp_path, line.format(**WORDS) + "\n").returncode == 0
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "PG_{P}: /secrets/database_owner",
+        "PG_{P}_FILE=hunter2hunter2",
+        "PG_{P}_FILE=/Abc9XyZ0+/Qq==",
+        "{P}_FILE=/a/b {P}=hunter22x",
+        "{T}_FILE=/" + "a" * 60,
+        "A_{P}_FILE_X=/secrets/abc",
+        "{S}_FILE=/a/b?x=hunter2",
+        "{P}_FILES=/secrets/abcdef",
+    ],
+)
+def test_only_a_plain_path_after_such_a_name_passes(tmp_path, line):
+    r = _scan(tmp_path, line.format(**WORDS) + "\n")
+    assert r.returncode == 1 and "[secret-assign]" in r.stdout
+
+
 def test_values_are_never_printed(tmp_path):
     r = _scan(tmp_path, "\n".join(SAMPLES.values()) + "\n")
     assert r.returncode == 1
