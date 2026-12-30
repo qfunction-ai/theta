@@ -1,7 +1,7 @@
 # v0.16.46 consumer notice
 
 **From:** the Theta maintainers
-**Date:** 2026-12-24
+**Date:** the day of the release
 
 ## What changes for consumers
 
@@ -355,6 +355,50 @@ happened with models of the type `openai` and other providers that send words;
 models on vLLM and Ollama weren't affected. Texts that are stored already stay
 as they are. The filter for the canary now also covers what is stored.
 
+## Theta runs in several containers now
+
+The one container that held the server, the database and Redis is gone. `deploy/compose.yaml` starts Theta as a group of small
+containers instead, each with only the rights and the passwords it needs. The README says how to start them.
+
+- **What it needs:** Linux 6.2, and Docker 28 with Compose. Tools with network access need Linux 6.7. Docker Desktop works.
+- **You set no passwords.** The first start makes them and the encryption key, and each container gets only its own. The README says
+  how you read the server's password.
+- **The database isn't reachable from outside,** and neither is Redis. Only the server has a port, 8283 on `127.0.0.1`, with the file
+  `compose.override.yaml`. A product joins the network `theta-api` instead.
+- **Custom tools run in a container of their own,** without the passwords and without a way to the database. That container also
+  opens uploaded files.
+- **Provider keys don't come from the `.env` by themselves.** The addresses of vLLM and Ollama and vLLM's key do. For all others,
+  such as `OPENAI_API_KEY`, add a second Compose file that passes them to `theta-server`.
+- **Every password can come from a file:** `LETTA_SERVER_PASSWORD_FILE`, `LETTA_PG_PASSWORD_FILE`, `LETTA_REDIS_PASSWORD_FILE` and
+  `LETTA_ENCRYPTION_KEY_FILE` name it.
+- **The encryption key comes from the environment or from the file you name,** and from nowhere else. The server no longer looks for
+  one in its own folder.
+
+**`theta migrate` brings the database forward.** A container of its own runs it before the server starts. If the key is wrong or the
+database can't be brought forward, it says why and ends, and the server doesn't start. The page that answered with a 503 meanwhile,
+and the command `theta deployment maintenance`, are gone: a monitor sees a server that doesn't answer.
+
+**No OpenTelemetry collector is in the image any more.** If you want metrics or traces, send them to a collector of your own.
+
+**A volume of the old container doesn't fit the new ones.** Start with new volumes.
+
+## The log of security events is protected
+
+On Postgres, the server can add security events, but it can't change or delete them: its database user has no right to. A process of
+its own, with another user, numbers the events, writes each one to its output, so that your log system can keep a copy elsewhere,
+deletes what is due, and reports it if an event is missing or was changed. Somebody who takes over the server can still write false
+events, and whoever has the database owner's password can change everything.
+
+## Encrypted backups
+
+`scripts/theta-backup.sh` makes an encrypted backup of a running Theta, checks it, and puts it back. The data and the keys go into two
+separate places. [docs/backup-restore.md](../docs/backup-restore.md) has the steps.
+
+## The schema of a tool's arguments refers only to its own parts
+
+A `$ref` in the schema of a tool's arguments may point to a part of the same schema (`#/$defs/…`). With anything else, the call of the
+tool ends with an error.
+
 ## Uploaded files
 
 `markitdown` 0.1.10 reads PDFs now, and each file in a process of its own. That
@@ -423,11 +467,6 @@ they still hold. The two that this release changes:
 
 ## Before you upgrade
 
-**With Docker Compose, copy the agents' files out before you update**
-(see "The compose stack keeps the agents' files" in the 0.16.45 notice).
-Update in the folder you already have: Compose names containers and
-volumes after the project, and new names start empty.
-
 **Answer or cancel open approvals before the upgrade.** An approval
 from 0.16.45 whose arguments cannot be read is refused when the yes
 arrives: the tool does not run, a fixed text says so, and the
@@ -441,6 +480,6 @@ the setting on `127.0.0.1`.
 **After a restore, app credentials wait for a person.** A backup brings old app credentials back, also those that somebody revoked
 after it was made. So after a restore every app gets a 403 with the code `credential_awaiting_confirmation`, until a person has
 looked at the list on the server with `theta deployment confirm-credentials`. The admin can work as always. Batches that were running
-when the backup was made end as failed. **Use the new backup commands** in `docs/backup-restore.md`: they put the file `RESTORED` into
-the archive, and that's how the server knows. For older backups and for snapshots, make that file yourself before the first start. A
+when the backup was made end as failed. **Use `scripts/theta-backup.sh`** or the commands in `docs/backup-restore.md`: they
+put the file `RESTORED` into the backup, and that's how the server knows. For older backups and for snapshots, make that file yourself before the first start. A
 stop of more than an hour only gives a warning; `LETTA_CONFIRM_AFTER_LONG_STOP=true` makes app credentials wait after it, too.

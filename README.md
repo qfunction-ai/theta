@@ -170,6 +170,8 @@ To start again later: `docker start letta-postgres`, load `.env` (step 2), set `
 
 ## Run the published image
 
+This needs Linux 6.2 or newer and Docker 28 with Compose, or Docker Desktop.
+
 The image holds Theta. The database and Redis have images of their own. Four volumes hold the state: one for the database, one for the keys and the passwords, one for the state of the server and one for the agents' files. **Without them you lose all of it when the containers are replaced.**
 
 ```bash
@@ -314,7 +316,7 @@ model_settings={"provider_type": "vllm", "reasoning": {"reasoning_effort": "none
 
 ## Tools and the sandbox
 
-**What is in it.** Custom tools and the file tools (`file_write`, `file_read`, `file_list`) run in the sandbox: a separate process that can write only to its own folders. It can read the system folders, such as `/etc`, and the server's program folder `/app`, so keep no secrets there. It can't read the server's data, start other programs or see other processes, and it has no network unless you allow it. All custom tools use the same system user and share the kernel with the server. If you set an E2B or Modal key, custom tools can run in that cloud service instead, and the network rules below do not apply there. **What is not in it:** the other built-in tools and the connections to MCP servers run in the server's own process. `run_code` is different: it needs E2B and runs there. An MCP server that is started as a program (stdio) runs with all the rights of the server, which is why stdio is off by default (`MCP_DISABLE_STDIO`). The image doesn't include `npx`.
+**What is in it.** Custom tools and the file tools (`file_write`, `file_read`, `file_list`) run in the sandbox: a separate process that can write only to its own folders. It can read the system folders, such as `/etc`, and the server's program folder `/app`, so keep no secrets there. It can't read the server's data, start other programs or see other processes, and it has no network unless you allow it. In the containers of `deploy/compose.yaml`, tools have a container of their own and a system user for each tool that runs at the same time, but they share the kernel with the server. If you set an E2B or Modal key, custom tools can run in that cloud service instead, and the network rules below do not apply there. **What is not in it:** the other built-in tools and the connections to MCP servers run in the server's own process. `run_code` is different: it needs E2B and runs there. An MCP server that is started as a program (stdio) runs with all the rights of the server, which is why stdio is off by default (`MCP_DISABLE_STDIO`). The image doesn't include `npx`.
 
 **What it needs.** Linux 6.2 or newer (Landlock version 3). On older kernels tools are refused, unless you set `LETTA_ALLOW_LANDLOCK_ABI_BELOW_3=true` (with the containers of `deploy/compose.yaml` in the `.env` beside it: the server and `theta-tools` both read it). Tools with network access need Linux 6.7 (Landlock version 4). Docker Desktop works. If the sandbox isn't available at all, custom tools are refused; `LETTA_ALLOW_UNSANDBOXED=true` runs them without it, with the rights of the server. `GET /v1/admin/posture` shows what is active.
 
@@ -331,7 +333,7 @@ Use your server's port, and put the password in `LETTA_SERVER_PASSWORD` first. T
 
 **Settings.** The defaults in the image are right for most uses. A tool is stopped after 180 seconds. To change that, send `{"config": {"block_fork": true, "timeout": 60}}` to `POST /v1/sandbox-config/` with the server password. If you change the paths, keep the default ones in the list, or no tool can start.
 
-**Packages for tools.** Extra Python packages go into `/extra-packages`, with `PYTHONPATH=/extra-packages` set for the server. Packages that a tool lists in its own requirements are not installed.
+**Packages for tools.** Extra Python packages go into a folder that you mount as `/extra-packages` into the container `theta-tools`, with `PYTHONPATH=/extra-packages` set for `theta-server`. Packages that a tool lists in its own requirements are not installed.
 
 **Connections to providers.** Provider and model HTTP clients do not follow redirects: a redirect is an error. A provider address from an app may not be a loopback, link-local, unspecified or cloud metadata address (Alibaba's 100.100.100.200 included), and is checked again when the model list is refreshed. Other addresses in your own network are allowed, because model servers are often there. Protect your internal services with network rules. Variables that change how an interpreter starts are refused in tool environments; proxy and certificate variables can be set by the operator only.
 
@@ -420,7 +422,7 @@ Older versions could store secrets as plain text. Back up the database, set a ke
 
 ## Backup and restore
 
-Back up four volumes: `theta-database`, `theta-keys`, `theta-state` and `theta-agent-files`. Keep the one with the keys in a **separate** place, so that one stolen archive never holds the data and the key. The steps are in [docs/backup-restore.md](docs/backup-restore.md).
+**`scripts/theta-backup.sh` makes an encrypted backup of the containers and puts it back.** By hand, back up four volumes: `theta-database`, `theta-keys`, `theta-state` and `theta-agent-files`. Keep the one with the keys in a **separate** place, so that one stolen archive never holds the data and the key. The steps are in [docs/backup-restore.md](docs/backup-restore.md).
 
 ## The OWASP Top 10 lists
 
@@ -496,7 +498,7 @@ These are open in this release:
 - **An approval belongs to one tool call,** and is not tied to a run.
 - **There is no key rotation.**
 - **In a container the server accepts any host name** and only logs unknown ones. A web page that misuses this still has no credential.
-- **Security events stay in the database.** There is no export to a monitoring system yet, and someone who controls the database can change them.
+- **Someone with the password of the database's owner can change the security events.** The server itself can only add them. In the containers, `theta-audit` also writes each event as a line to its output (`docker compose logs theta-audit`), so that your log system can keep a copy elsewhere, and reports an event that is missing or was changed.
 
 The [consumer notice](plans/V016_45_CONSUMER_NOTICE.md) has more details.
 
