@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 if TYPE_CHECKING:
     from letta.schemas.tool import Tool
 
+from letta.constants import TOOL_CALL_DENIAL_ON_CANCEL
 from letta.errors import LettaError, PendingApprovalError
 from letta.helpers import ToolRulesSolver
 from letta.log import get_logger
@@ -239,6 +240,8 @@ async def _prepare_in_context_messages_no_persist_async(
             recent_messages = current_in_context_messages[-10:]  # Only check last 10 messages
             for msg in reversed(recent_messages):
                 if msg.role == "tool" and validate_persisted_tool_call_ids(msg, input_messages[0]):
+                    if any(r.status == "error" and TOOL_CALL_DENIAL_ON_CANCEL in str(r.func_response) for r in msg.tool_returns or []):
+                        break  # the chat was stopped, so this answer comes too late. It isn't a second try of one that counted
                     logger.info(
                         f"Idempotency check: Found matching tool return in recent in-context history. "
                         f"message_id={msg.id}"

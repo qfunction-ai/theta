@@ -864,6 +864,7 @@ async def cancel_conversation(
             ascending=False,
             limit=100,
         )
+        runs = [run for run in runs if run.conversation_id is None]  # those of the agent's conversations have an address of their own
     else:
         # Verify conversation exists and get agent_id
         conversation = await conversation_manager.get_conversation_by_id(
@@ -884,7 +885,12 @@ async def cancel_conversation(
     run_ids = [run.id for run in runs]
 
     if not run_ids:
-        raise NoActiveRunsToCancelError(conversation_id=conversation_id)
+        waited = await server.run_manager.stop_a_wait(
+            resolved_agent_id or agent_id, None if resolved_agent_id else conversation_id, actor, headers.attribution
+        )
+        if waited is None:
+            raise NoActiveRunsToCancelError(conversation_id=conversation_id)
+        return {waited.id: "cancelled"}
 
     results = {}
     for run_id in run_ids:

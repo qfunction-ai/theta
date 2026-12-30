@@ -715,143 +715,91 @@ class RunManager:
             logger.debug(f"Run {run_id} cannot be cancelled because it is already terminated with stop reason: {run.stop_reason.value}")
             return
 
-        # Check if agent is waiting for approval by examining the last message
-        agent_state = await self.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor)
-        current_in_context_messages = await self.message_manager.get_messages_by_ids_async(message_ids=agent_state.message_ids, actor=actor)
-        was_pending_approval = current_in_context_messages and current_in_context_messages[-1].is_approval_request()
+        if run.stop_reason == StopReasonType.requires_approval:
+            await self.stop_a_wait(run.agent_id, run.conversation_id, actor, attribution, run_id=run_id)
+            return
+        # The turn that runs writes its own messages. Nothing is written for it here
+        await self.stop_run(run, actor, attribution)
 
-        # cancel the run
-        # NOTE: this should update the agent's last stop reason to cancelled
-        run = await self.stop_run(run, actor, attribution)
+    async def stop_a_wait(
+        self,
+        agent_id: str,
+        conversation_id: Optional[str],
+        actor: PydanticUser,
+        attribution: Optional[Attribution] = None,
+        run_id: Optional[str] = None,
+    ) -> Optional[PydanticRun]:
+        """Stop a chat that waits for an approval, or for the result of a tool that the caller runs.
 
-        # cleanup the agent's state
-        # if was pending approval, we need to cleanup the approval state
-        if was_pending_approval:
-            logger.debug(f"Agent was waiting for approval, adding denial messages for run {run_id}")
-            approval_request_message = current_in_context_messages[-1]
+        `conversation_id` is None for the agent's own chat. Each open call gets a refusal as its result, so that the model finds an answer to
+        everything that it asked. All of it happens under the lock of a turn: an answer that comes at the same time was either faster, or it
+        finds nothing to answer. Gives the stopped run, and None if the chat doesn't wait (or, with `run_id`, not for this run).
+        """
+        from uuid import uuid4
 
-            # Find ALL pending tool calls (both requiring approval and not requiring approval)
-            # The assistant message may have tool calls that didn't require approval
-            all_pending_tool_calls = []
-            if approval_request_message.tool_calls:
-                all_pending_tool_calls.extend(approval_request_message.tool_calls)
+        from letta.services.lock_renewal import take_the_lock_for_a_stop
 
-            # Check if there's an assistant message before the approval request with additional tool calls
-            if len(current_in_context_messages) >= 2:
-                potential_assistant_msg = current_in_context_messages[-2]
-                if potential_assistant_msg.role == MessageRole.assistant and potential_assistant_msg.tool_calls:
-                    # Add any tool calls from the assistant message that aren't already in the approval request
-                    approval_tool_call_ids = (
-                        {tc.id for tc in approval_request_message.tool_calls} if approval_request_message.tool_calls else set()
-                    )
-                    for tool_call in potential_assistant_msg.tool_calls:
-                        if tool_call.id not in approval_tool_call_ids:
-                            all_pending_tool_calls.append(tool_call)
+        redis_client, lock_key, token = await get_redis_client(), conversation_id or agent_id, str(uuid4())
+        if not await take_the_lock_for_a_stop(redis_client, lock_key, token):
+            return None
+        try:
+            agent_state = await self.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor)
+            messages = await self._the_chat(agent_state, conversation_id, actor)
+            if not messages or not messages[-1].is_approval_request() or not messages[-1].run_id:
+                return None
+            if run_id is not None and messages[-1].run_id != run_id:
+                return None
+            run = await self.get_run_by_id(run_id=messages[-1].run_id, actor=actor)
+            # first the refusals: once the run counts as stopped, nobody looks for its open calls again
+            await self._refuse_the_open_calls(agent_state, conversation_id, messages, run, actor, attribution)
+            return await self.stop_run(run, actor, attribution)
+        finally:
+            await redis_client.release_conversation_lock(lock_key, token=token)
 
-            # Ensure we have tool calls to deny
-            if all_pending_tool_calls:
-                from letta.constants import TOOL_CALL_DENIAL_ON_CANCEL
-                from letta.schemas.letta_message import ApprovalReturn
-                from letta.schemas.message import ApprovalCreate
-                from letta.server.rest_api.utils import (
-                    create_approval_response_message_from_input,
-                    create_tool_message_from_returns,
-                    create_tool_returns_for_denials,
-                )
+    async def _the_chat(self, agent_state, conversation_id: Optional[str], actor: PydanticUser) -> List[PydanticMessage]:
+        """What the model sees of this chat. The agent's own one is its list of messages, without those of its conversations."""
+        if conversation_id is None:
+            return await self.message_manager.get_messages_by_ids_async(message_ids=agent_state.message_ids, actor=actor)
+        from letta.services.conversation_manager import ConversationManager
 
-                # Create denials for ALL pending tool calls (including those that didn't require approval)
-                denials = (
-                    [
-                        ApprovalReturn(
-                            tool_call_id=tool_call.id,
-                            approve=False,
-                            reason=TOOL_CALL_DENIAL_ON_CANCEL,
-                        )
-                        for tool_call in approval_request_message.tool_calls
-                    ]
-                    if approval_request_message.tool_calls
-                    else []
-                )
+        return list(await ConversationManager().get_messages_for_conversation(conversation_id=conversation_id, actor=actor))
 
-                # Create an ApprovalCreate input with the denials
-                approval_input = ApprovalCreate(
-                    approvals=denials,
-                    approval_request_id=approval_request_message.id,
-                )
+    @staticmethod
+    async def _refuse_the_open_calls(agent_state, conversation_id, messages, run, actor, attribution) -> None:
+        from letta.agents.agent_loop import AgentLoop
+        from letta.agents.letta_agent_v3 import LettaAgentV3
+        from letta.constants import TOOL_CALL_DENIAL_ON_CANCEL
+        from letta.schemas.letta_message import ApprovalReturn
+        from letta.schemas.message import ApprovalCreate
+        from letta.server.rest_api.utils import (
+            create_approval_response_message_from_input,
+            create_tool_message_from_returns,
+            create_tool_returns_for_denials,
+        )
 
-                # Use the standard function to create properly formatted approval response messages
-                approval_response_messages = await create_approval_response_message_from_input(
-                    agent_state=agent_state,
-                    input_message=approval_input,
-                    run_id=run_id,
-                )
-
-                # Create tool returns for ALL denied tool calls using shared helper
-                # This includes both tool calls requiring approval AND those that didn't
-                tool_returns = create_tool_returns_for_denials(
-                    tool_calls=all_pending_tool_calls,
-                    denial_reason=TOOL_CALL_DENIAL_ON_CANCEL,
-                    timezone=agent_state.timezone,
-                )
-
-                # Create tool message with all denial returns using shared helper
-                tool_message = create_tool_message_from_returns(
-                    agent_id=agent_state.id,
-                    model=agent_state.llm_config.model,
-                    tool_returns=tool_returns,
-                    run_id=run_id,
-                )
-
-                # Combine approval response and tool messages
-                new_messages = [*approval_response_messages, tool_message]
-
-                # Checkpoint the new messages. The loader requires an
-                # explicit attribution (the AST gate forbids a silent
-                # no-principal default): the run's principal, derived
-                # from the run's user row, same as any resumed work.
-                from letta.agents.agent_loop import AgentLoop
-                from letta.orm.user import User as UserModel
-                from letta.security.principal_resume import attribution_for_resume
-                from letta.server import db as _db_module
-
-                db_registry = _db_module.db_registry
-
-                _run_user_row = None
-                try:
-                    async with db_registry.async_session() as _session:
-                        _run_user_row = await _session.get(UserModel, actor.id)
-                except Exception:
-                    _run_user_row = None
-                _attribution = await attribution_for_resume(getattr(run, "principal_id", None), _run_user_row)
-
-                agent_loop = AgentLoop.load(agent_state=agent_state, actor=actor, attribution=_attribution)
-                new_in_context_messages = current_in_context_messages + new_messages
-                await agent_loop._checkpoint_messages(
-                    run_id=run_id,
-                    step_id=approval_request_message.step_id,
-                    new_messages=new_messages,
-                    in_context_messages=new_in_context_messages,
-                )
-
-                # persisted_messages = await self.message_manager.create_many_messages_async(
-                #    pydantic_msgs=new_messages,
-                #    actor=actor,
-                #    run_id=run_id,
-                # )
-                # logger.debug(f"Persisted {len(persisted_messages)} messages (approval + tool returns)")
-
-                ## Update the agent's message_ids to include the new messages (approval + tool message)
-                # agent_state.message_ids = agent_state.message_ids + [m.id for m in persisted_messages]
-                # await self.agent_manager.update_message_ids_async(agent_id=agent_state.id, message_ids=agent_state.message_ids, actor=actor)
-
-                logger.debug(
-                    f"Inserted approval response with {len(denials)} denials and tool return message for cancelled run {run_id}. "
-                    f"Approval request message ID: {approval_request_message.id}"
-                )
-            else:
-                logger.warning(
-                    f"Last message is an approval request but has no tool_calls. "
-                    f"Message ID: {approval_request_message.id}, Run ID: {run_id}"
-                )
-
-        return run
+        request = messages[-1]
+        asked = list(request.tool_calls or [])
+        # calls of the same answer that needed nobody's yes stand in the message before it, and they have no result either
+        before = messages[-2] if len(messages) > 1 and messages[-2].role == MessageRole.assistant else None
+        others = [call for call in (before.tool_calls or [] if before else []) if call.id not in {a.id for a in asked}]
+        answer = ApprovalCreate(
+            approvals=[ApprovalReturn(tool_call_id=call.id, approve=False, reason=TOOL_CALL_DENIAL_ON_CANCEL) for call in asked],
+            approval_request_id=request.id,
+        )
+        new_messages = [
+            *await create_approval_response_message_from_input(agent_state=agent_state, input_message=answer, run_id=run.id),
+            create_tool_message_from_returns(
+                agent_id=agent_state.id,
+                model=agent_state.llm_config.model,
+                tool_returns=create_tool_returns_for_denials([*asked, *others], TOOL_CALL_DENIAL_ON_CANCEL, agent_state.timezone),
+                run_id=run.id,
+            ),
+        ]
+        attribution = attribution or Attribution.NO_API_PRINCIPAL
+        if conversation_id is None:
+            agent_loop = AgentLoop.load(agent_state=agent_state, actor=actor, attribution=attribution)
+        else:
+            agent_loop = LettaAgentV3(agent_state=agent_state, actor=actor, attribution=attribution, conversation_id=conversation_id)
+        await agent_loop._checkpoint_messages(
+            run_id=run.id, step_id=request.step_id, new_messages=new_messages, in_context_messages=[*messages, *new_messages]
+        )

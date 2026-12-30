@@ -2828,7 +2828,7 @@ def test_no_tool_runs_after_a_stop(the_live_world, monkeypatch, the_stop, the_st
         assert the_types.count("background_work_principal_refused") == (the_stop == "the app is revoked"), the_types
         the_row = next(a_row for a_row in _the_run_row(the_agent) if a_row.id == the_run.id)
         assert (the_row.status, the_row.stop_reason) == ("cancelled", "cancelled")
-        assert len(the_model_calls) == 1, "the model was asked again"
+        assert len(the_model_calls) <= 1, "the model was asked again"  # none, if the stop came before the first question
     finally:
         _the_app_is(the_live_world["app_id"], "active")
     _the_next_turn_is_free(the_live_world, the_agent)
@@ -5443,3 +5443,225 @@ def test_the_steps_of_an_agent_can_be_listed(the_vllm_world):
     the_newest_first = _the_steps("")
     assert len(the_newest_first) == 2 and _the_steps("&order=desc") == the_newest_first
     assert _the_steps("&order=asc") == the_newest_first[::-1] and _the_steps("&order=desc&limit=1") == the_newest_first[:1]
+
+
+# --- a chat that waits for an answer from outside can be stopped, too ---
+
+_WAITS_FOR = ["the caller's tool", "an approval"]
+_THE_STOPS_OF_A_WAIT = ["the agent's cancel", "the agent's cancel of this run", "the conversation's cancel", "the run's abort"]
+
+
+def _it_waits(the_world, the_agent, the_conversation, what_for, some_more_calls=()):
+    """The chat ends its turn with a question. The body that answers it, and the run that waits."""
+    if what_for == "the caller's tool":
+        some_more, the_call = {"client_tools": [_A_CALLERS_TOOL]}, ("collect", '{"host": "a"}')
+    else:
+        the_path = f"/v1/agents/{the_agent}/tools/approval/core_memory_append"
+        _the_call(the_world, "PATCH", the_path, json={"requires_approval": True}).raise_for_status()
+        some_more, the_call = {}, _A_WRITE
+    _STATE.answers = [{"calls": [the_call, *some_more_calls]}]
+    the_way = "conversation plain" if the_conversation else "agent plain"
+    assert _send(the_world, the_way, the_agent, the_conversation, "please look", **some_more)[0] == 200
+    the_request = [
+        a_row for a_row in _the_messages_of(the_agent) if a_row.role == "approval" and a_row.conversation_id == the_conversation
+    ][-1]
+    the_id = the_request.tool_calls[0].id
+    if what_for == "the caller's tool":
+        the_answer = {"type": "tool", "tool_call_id": the_id, "tool_return": "collected", "status": "success"}
+    else:
+        the_answer = {"type": "approval", "tool_call_id": the_id, "approve": True}
+    the_run = next(a_run for a_run in _the_run_row(the_agent) if a_run.conversation_id == the_conversation)
+    assert the_run.stop_reason == "requires_approval"
+    return {"messages": [{"type": "approval", "approvals": [the_answer]}], **some_more}, the_run
+
+
+def _stop_the_wait(the_world, how, the_run):
+    if how == "the agent's cancel of this run":
+        return _the_call(the_world, "POST", f"/v1/agents/{the_run.agent_id}/messages/cancel", json={"run_ids": [the_run.id]})
+    if how == "the conversation's cancel":
+        some_more = {} if the_run.conversation_id else {"params": {"agent_id": the_run.agent_id}}
+        return _the_call(the_world, "POST", f"/v1/conversations/{the_run.conversation_id or 'default'}/cancel", **some_more)
+    the_path = f"/v1/runs/{the_run.id}/abort" if how == "the run's abort" else f"/v1/agents/{the_run.agent_id}/messages/cancel"
+    return _the_call(the_world, "POST", the_path)
+
+
+def _answer_it(the_world, the_agent, the_conversation, the_body):
+    the_path = f"/v1/conversations/{the_conversation}/messages" if the_conversation else f"/v1/agents/{the_agent}/messages"
+    return _the_call(the_world, "POST", the_path, json=the_body | ({"streaming": False} if the_conversation else {}))
+
+
+def _the_chat(the_agent, the_conversation):
+    return [a_row for a_row in _the_messages_of(the_agent) if a_row.conversation_id == the_conversation]
+
+
+def _the_call_ran(the_agent):
+    """`_A_WRITE` puts a line of its own into the block about the human."""
+    return "x" in str(_the_blocks_of(the_agent)["human"]).splitlines()
+
+
+def _every_call_has_one_result(a_request):
+    """As the model server gets it: after each message with calls comes one result for each of them."""
+    the_messages, the_open = a_request["messages"], []
+    for a_message in the_messages:
+        if a_message["role"] == "tool":
+            assert a_message["tool_call_id"] in the_open, "a result without a call, or a second one"
+            the_open.remove(a_message["tool_call_id"])
+            continue
+        assert not the_open, f"no result for {the_open}"
+        the_open = [a_call["id"] for a_call in a_message.get("tool_calls") or []]
+    assert not the_open, f"no result for {the_open}"
+
+
+@pytest.mark.parametrize("what_for", _WAITS_FOR)
+@pytest.mark.parametrize("where", ["the agent's own chat", "a conversation"])
+@pytest.mark.parametrize("how", _THE_STOPS_OF_A_WAIT)
+def test_a_chat_that_waits_can_be_stopped(the_vllm_world, how, where, what_for):
+    if (how, where) == ("the agent's cancel", "a conversation"):
+        pytest.skip("this one names the agent's own chat")
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_conversation = _a_conversation_with(the_vllm_world, the_agent) if where == "a conversation" else None
+    the_late_answer, the_run = _it_waits(the_vllm_world, the_agent, the_conversation, what_for)
+    _STATE.requests = []
+    the_answer = _stop_the_wait(the_vllm_world, how, the_run)
+    assert the_answer.status_code == 200, the_answer.text[:300]
+    assert how == "the run's abort" or the_answer.json() == {the_run.id: "cancelled"}
+    the_row = next(a_run for a_run in _the_run_row(the_agent) if a_run.id == the_run.id)
+    assert (the_row.status, the_row.stop_reason) == ("cancelled", "cancelled")
+    assert not _STATE.requests, "a stop doesn't ask the model"
+    # an answer that comes too late starts nothing, and is refused with a reason
+    the_seen = _answer_it(the_vllm_world, the_agent, the_conversation, the_late_answer)
+    assert 400 <= the_seen.status_code < 500 and not _STATE.requests, (the_seen.status_code, the_seen.text[-700:])
+    # the chat goes on, and the model hears that its call was stopped
+    _STATE.answers = [{"text": "all is well"}]
+    the_status, the_text = _send(
+        the_vllm_world, "conversation plain" if the_conversation else "agent plain", the_agent, the_conversation, "go on"
+    )
+    assert the_status == 200 and "all is well" in the_text, the_text[:300]
+    the_request = [a_request for a_request in _STATE.requests if "go on" in json.dumps(a_request)][-1]
+    _every_call_has_one_result(the_request)
+    assert "cancel" in next(a_message for a_message in the_request["messages"] if a_message["role"] == "tool")["content"].lower()
+    assert not _the_call_ran(the_agent)
+
+
+@pytest.mark.parametrize("the_stopped", ["the agent's own chat", "a conversation"])
+@pytest.mark.parametrize("what_for", _WAITS_FOR)
+def test_a_stop_is_only_for_its_own_chat(the_vllm_world, what_for, the_stopped):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_chats = [None, _a_conversation_with(the_vllm_world, the_agent)]
+    if the_stopped == "a conversation":
+        the_chats.reverse()
+    the_waits = [_it_waits(the_vllm_world, the_agent, a_chat, what_for) for a_chat in the_chats]
+    before = [a_row.id for a_row in _the_chat(the_agent, the_chats[1])]
+    assert _stop_the_wait(the_vllm_world, "the conversation's cancel", the_waits[0][1]).status_code == 200
+    assert [a_row.id for a_row in _the_chat(the_agent, the_chats[1])] == before
+    _STATE.answers = [{"text": "all is well"}]
+    the_seen = _answer_it(the_vllm_world, the_agent, the_chats[1], the_waits[1][0])
+    assert the_seen.status_code == 200 and "all is well" in the_seen.text, the_seen.text[:300]
+
+
+def test_the_stop_of_a_running_conversation_answers_no_question_of_another_chat(the_vllm_world):
+    """The agent's own chat waits for a person. Somebody stops a conversation of the same agent."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_answer, _the_run = _it_waits(the_vllm_world, the_agent, None, "an approval")
+    the_conversation = _a_conversation_with(the_vllm_world, the_agent)
+    before = [a_row.id for a_row in _the_chat(the_agent, None)]
+    _STATE.answers = [{"text": "too late", "seconds": 3}]
+    the_turn, the_run = _a_running_turn(the_vllm_world, "conversation plain", the_agent, the_conversation)
+    _stop(the_vllm_world, "the conversation's cancel", the_run)
+    the_turn.result(15)
+    assert [a_row.id for a_row in _the_chat(the_agent, None)] == before
+    _STATE.answers = [{"text": "all is well"}]
+    assert "all is well" in _answer_it(the_vllm_world, the_agent, None, the_answer).text
+
+
+def test_the_stop_of_a_waiting_chat_leaves_a_running_conversation_alone(the_vllm_world):
+    """The other way round: the agent's own chat waits and is stopped, while a conversation of the same agent runs."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _late, the_waiting = _it_waits(the_vllm_world, the_agent, None, "an approval")
+    the_conversation = _a_conversation_with(the_vllm_world, the_agent)
+    _STATE.answers = [{"text": "not disturbed", "seconds": 2}]
+    the_turn, the_run = _a_running_turn(the_vllm_world, "conversation plain", the_agent, the_conversation)
+    the_response = _stop_the_wait(the_vllm_world, "the conversation's cancel", the_waiting)
+    assert (the_response.status_code, the_response.json()) == (200, {the_waiting.id: "cancelled"})
+    assert the_turn.result(15)[0] == 200
+    the_rows = {a_run.id: a_run.status for a_run in _the_run_row(the_agent)}
+    assert (the_rows[the_waiting.id], the_rows[the_run.id]) == ("cancelled", "completed")
+
+
+@pytest.mark.parametrize("the_seconds, the_status", [(1, 200), (6, 409)])
+def test_a_stop_waits_a_moment_for_the_lock_and_never_takes_it_away(the_vllm_world, the_seconds, the_status):
+    """The turn that asked may hold the lock for an instant after its last word. Whoever holds it longer goes on with the chat."""
+    from letta.services import in_process_lock
+
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_answer, the_run = _it_waits(the_vllm_world, the_agent, None, "an approval")
+    before = [a_row.id for a_row in _the_chat(the_agent, None)]
+    in_process_lock.acquire(the_agent, "somebody")
+    the_stop = _in_the_background(lambda: _stop_the_wait(the_vllm_world, "the conversation's cancel", the_run).status_code)
+    time.sleep(the_seconds)
+    try:
+        assert [a_row.id for a_row in _the_chat(the_agent, None)] == before
+    finally:
+        in_process_lock.release(the_agent, "somebody")
+    assert the_stop.result(10) == the_status
+    if the_status == 409:  # nothing was written, so the question can still be answered
+        _STATE.answers = [{"text": "all is well"}]
+        assert "all is well" in _answer_it(the_vllm_world, the_agent, None, the_answer).text
+
+
+def test_each_open_call_gets_a_result(the_vllm_world):
+    """The model called two tools at once, and only one of them needs a person."""
+    the_agent = _a_vllm_agent(the_vllm_world, parallel_tool_calls=True)
+    _late, the_run = _it_waits(the_vllm_world, the_agent, None, "an approval", [("conversation_search", '{"query": "y"}')])
+    assert _stop_the_wait(the_vllm_world, "the conversation's cancel", the_run).status_code == 200
+    _STATE.requests, _STATE.answers = [], [{"text": "all is well"}]
+    assert _send(the_vllm_world, "agent plain", the_agent, None, "go on")[0] == 200
+    _every_call_has_one_result(_STATE.requests[-1])
+
+
+@pytest.mark.parametrize("where", ["the agent's own chat", "a conversation"])
+def test_a_second_stop_says_that_nothing_waits(the_vllm_world, where):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_conversation = _a_conversation_with(the_vllm_world, the_agent) if where == "a conversation" else None
+    _late, the_run = _it_waits(the_vllm_world, the_agent, the_conversation, "an approval")
+    assert _stop_the_wait(the_vllm_world, "the conversation's cancel", the_run).status_code == 200
+    before = len(_the_chat(the_agent, the_conversation))
+    the_second = _stop_the_wait(the_vllm_world, "the conversation's cancel", the_run)
+    assert the_second.status_code == 409 and the_second.json()["error_code"] == "NO_ACTIVE_RUNS_TO_CANCEL", the_second.text[:300]
+    assert len(_the_chat(the_agent, the_conversation)) == before
+
+
+def test_many_stops_at_once_answer_the_question_once(the_vllm_world):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _late, the_run = _it_waits(the_vllm_world, the_agent, None, "an approval")
+    the_stops = [
+        _in_the_background(lambda: _stop_the_wait(the_vllm_world, "the conversation's cancel", the_run).status_code) for _ in range(5)
+    ]
+    the_codes = [a_stop.result(20) for a_stop in the_stops]
+    assert 200 in the_codes and set(the_codes) <= {200, 409}, the_codes
+    assert len([a_row for a_row in _the_chat(the_agent, None) if a_row.role == "tool"]) == 1
+
+
+def test_an_answer_and_a_stop_at_once(the_vllm_world):
+    """One of them wins. The call never both runs and counts as stopped, and the chat goes on."""
+    for a_pause in (0, 0.01, 0.03, 0.06, 0.1):
+        the_agent = _a_vllm_agent(the_vllm_world)
+        the_answer, the_run = _it_waits(the_vllm_world, the_agent, None, "an approval")
+        _STATE.answers = [{"text": "all is well"}] * 3
+        the_turn = _in_the_background(lambda: _answer_it(the_vllm_world, the_agent, None, the_answer).status_code)
+        time.sleep(a_pause)
+        assert _stop_the_wait(the_vllm_world, "the conversation's cancel", the_run).status_code in (200, 409)
+        the_turn.result(20)
+        (the_result,) = [a_row for a_row in _the_chat(the_agent, None) if a_row.role == "tool"]
+        assert _the_call_ran(the_agent) is (the_result.tool_returns[0].status == "success"), (a_pause, the_result.tool_returns)
+        _STATE.requests = []
+        assert _send(the_vllm_world, "agent plain", the_agent, None, "go on")[0] == 200, a_pause
+        _every_call_has_one_result(_STATE.requests[-1])
+
+
+def test_the_audit_log_says_who_stopped_a_chat_that_waited(the_vllm_world):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _late, the_run = _it_waits(the_vllm_world, the_agent, None, "an approval")
+    assert _stop_the_wait(the_vllm_world, "the conversation's cancel", the_run).status_code == 200
+    (the_event,) = _the_events_of_the_run(the_run, "run_cancelled")
+    assert the_event.principal_id or the_event.actor_id

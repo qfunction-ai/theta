@@ -443,6 +443,8 @@ async def abort_run(
 
     run = await runs_manager.get_run_by_id(run_id=run_id, actor=actor)  # 404 if absent
 
+    if run.status == RunStatus.completed and run.stop_reason == StopReasonType.requires_approval:  # it has ended, and the chat waits
+        return await runs_manager.stop_a_wait(run.agent_id, run.conversation_id, actor, headers.attribution, run_id=run_id) or run
     if run.status in (RunStatus.completed, RunStatus.failed, RunStatus.cancelled):
         return run  # idempotent no-op
 

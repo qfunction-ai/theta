@@ -54,6 +54,19 @@ async def take_the_lock(redis_client, messages, actor, *, conversation_id: str, 
         raise the_refusal
 
 
+async def take_the_lock_for_a_stop(redis_client, lock_key: str, token: str) -> bool:
+    """A stop of a chat that waits takes the lock like an answer, and waits for it as long. False if somebody else goes on with the chat."""
+    the_end = time.monotonic() + _SECONDS_FOR_AN_ANSWER
+    while True:
+        try:
+            await redis_client.acquire_conversation_lock(conversation_id=lock_key, token=token, otid_hash=None)
+            return True
+        except ConversationBusyError:
+            if time.monotonic() >= the_end:
+                return False
+            await asyncio.sleep(0.1)
+
+
 async def _is_waiting_for_an_answer(lock_key: str, actor) -> bool:
     """Whether the last message of the conversation, or of the agent's own one, is a request for an approval."""
     from sqlalchemy import select

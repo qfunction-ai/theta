@@ -2138,7 +2138,10 @@ async def cancel_message(
             run_ids = [run_id]
 
     if not run_ids:
-        raise NoActiveRunsToCancelError(agent_id=agent_id)
+        waited = await server.run_manager.stop_a_wait(agent_id, None, actor, headers.attribution)
+        if waited is None:
+            raise NoActiveRunsToCancelError(agent_id=agent_id)
+        return {waited.id: "cancelled"}
 
     results = {}
     for run_id in run_ids:

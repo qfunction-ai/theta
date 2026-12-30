@@ -244,6 +244,18 @@ or its app is revoked.
 
 This covers OpenAI-compatible model servers such as vLLM and Ollama's `/v1`.
 
+### A chat that waits for an answer can be stopped, too
+
+An agent can wait for a person's approval, or for the result of a tool that your app runs. Until now, a stop of such a chat often said
+that nothing runs, and the chat went on waiting. Now each of the ways above ends the wait:
+
+- Each open call gets a refusal as its result, and nothing runs. The next message works at once.
+- **An answer that comes later is refused,** and doesn't start the chat again. If an answer and a stop come at the same moment, one of
+  them wins, and the call never both runs and counts as stopped.
+- **A stop concerns its own chat only.** The cancel of an agent's own chat (`/v1/conversations/default/cancel` with `agent_id`) no longer
+  stops the agent's other conversations.
+- If there is nothing to stop, the 409 has the `error_code` `NO_ACTIVE_RUNS_TO_CANCEL`.
+
 ## A conversation is locked as long as its run
 
 While a run goes on, a second message to the same conversation gets a 409. The

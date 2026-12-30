@@ -925,7 +925,11 @@ def create_application() -> "FastAPI":
         return JSONResponse(status_code=500, content={"detail": str(exc), **exc.details})
 
     app.add_exception_handler(ConversationLockLostError, _lock_lost_handler)
-    app.add_exception_handler(NoActiveRunsToCancelError, _error_handler_409)
+
+    async def _nothing_to_stop_handler(request: Request, exc: NoActiveRunsToCancelError):
+        return JSONResponse(status_code=409, content={"detail": str(exc), "error_code": "NO_ACTIVE_RUNS_TO_CANCEL"})
+
+    app.add_exception_handler(NoActiveRunsToCancelError, _nothing_to_stop_handler)
 
     # 415 Unsupported Media Type errors
     app.add_exception_handler(LettaUnsupportedFileUploadError, _error_handler_415)
