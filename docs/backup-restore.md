@@ -36,18 +36,19 @@ age-keygen -o ~/theta-keys.key      # the recipient of the keys goes somewhere e
 The project is the name of your installation (`docker compose -p NAME`):
 
 ```bash
-THETA_IMAGE=ghcr.io/qfunction-ai/theta:0.16.45 \
-  scripts/theta-backup.sh create --project NAME \
-    --to /backups/theta-2026-12-29 --recipient "$(grep -o 'age1[0-9a-z]*' ~/theta-data.key | head -1)" \
-    --keys-to /backups/theta-keys-2026-12-29 --keys-recipient "$(grep -o 'age1[0-9a-z]*' ~/theta-keys.key | head -1)"
+scripts/theta-backup.sh create --project NAME \
+  --to /backups/theta --recipient "$(grep -o 'age1[0-9a-z]*' ~/theta-data.key | head -1)" \
+  --keys-to /backups/theta-keys --keys-recipient "$(grep -o 'age1[0-9a-z]*' ~/theta-keys.key | head -1)"
 ```
+
+**Each backup gets a new folder of its own inside `--to`, and a new file in `--keys-to`**, both named after the project and the time. What's there already stays: a night that works leaves the older backups alone, and a night that fails leaves everything alone too. The script prints both names.
 
 The folder of the data is mode 0700 and the files in it 0600; the file of the keys is 0600. **The server keeps running.** Nothing that isn't encrypted ever touches a disk, and no secret stands in a command.
 
 ### Every night
 
 ```bash
-0 3 * * * THETA_IMAGE=ghcr.io/qfunction-ai/theta:0.16.45 /path/to/scripts/theta-backup.sh create --project NAME --to /backups/theta-$(date +\%F) --recipient age1... --keys-to /backups/theta-keys-$(date +\%F) --keys-recipient age1...
+0 3 * * * /path/to/scripts/theta-backup.sh create --project NAME --to /backups/theta --recipient age1... --keys-to /backups/theta-keys --keys-recipient age1...
 ```
 
 Keep the two folders apart: the data of one night in one place, the file of the keys in another. A backup that nobody has tried to read is not a backup.
@@ -57,8 +58,8 @@ Keep the two folders apart: the data of one night in one place, the file of the 
 `check` needs no Docker and no Theta: it reads everything through, and it changes nothing.
 
 ```bash
-scripts/theta-backup.sh check --data /backups/theta-2026-12-29 --identity ~/theta-data.key \
-  --keys /backups/theta-keys-2026-12-29/keys.age --keys-identity ~/theta-keys.key
+scripts/theta-backup.sh check --data /backups/theta/NAME-20261229T030000Z --identity ~/theta-data.key \
+  --keys /backups/theta-keys/NAME-20261229T030000Z.age --keys-identity ~/theta-keys.key
 ```
 
 It fails, and says why, when a part is missing or cut, when a part is not the one of the file of the keys, or when the identity does not open it. **Run it on another machine, now and then: that is the proof that the backup is readable by the person who needs it.**
@@ -68,8 +69,8 @@ It fails, and says why, when a part is missing or cut, when a part is not the on
 The installation has to exist, and none of its containers may ever have run — `docker compose -p NAME up --no-start`. Then:
 
 ```bash
-scripts/theta-backup.sh restore --project NAME --data /backups/theta-2026-12-29 --identity ~/theta-data.key \
-  --keys /backups/theta-keys-2026-12-29/keys.age --keys-identity ~/theta-keys.key
+scripts/theta-backup.sh restore --project NAME --data /backups/theta/NAME-20261229T030000Z --identity ~/theta-data.key \
+  --keys /backups/theta-keys/NAME-20261229T030000Z.age --keys-identity ~/theta-keys.key
 ```
 
 The restore looks at everything first and changes nothing until all of it is right: both identities, every checksum, and that every volume of the installation is empty. **It never overwrites an installation that has run.**
