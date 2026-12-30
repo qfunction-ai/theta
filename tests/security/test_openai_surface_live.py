@@ -4614,8 +4614,10 @@ def test_a_background_message_is_refused_at_once_and_frees_the_agent(the_vllm_wo
     while _the_call(the_vllm_world, "GET", f"/v1/runs/{the_run}").json()["status"] != "completed":
         assert time.monotonic() < the_end
         time.sleep(0.1)
-    time.sleep(0.2)
-    assert not the_short_locks.held() and _the_call(the_vllm_world, "POST", the_path, json=the_body).status_code == 200
+    while the_short_locks.held():  # it comes right after the run's last word
+        assert time.monotonic() < the_end
+        time.sleep(0.1)
+    assert _the_call(the_vllm_world, "POST", the_path, json=the_body).status_code == 200
 
 
 def _an_agent_of_others():

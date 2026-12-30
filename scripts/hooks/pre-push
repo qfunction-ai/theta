@@ -100,7 +100,7 @@ case "${AT_ONCE}" in [1-9]|1[0-6]) ;; *) echo "pre-push: PRE_PUSH_AT_ONCE has to
 # run_tests WT OUT FILES: run FILES in the worktree WT, in ${AT_ONCE} groups side by side. OUT gets what they say, with one line for all of
 # them at the end. The exit code is pytest's own: 0, 1 for tests that failed, anything else for a run that isn't complete.
 #
-# Every group collects all tests and takes its share, so the groups agree on what there is. A large file is divided, a small one stays whole.
+# Every group collects all tests and takes its share, so the groups agree on what there is.
 # In the end the shares are added up: a test that no group ran, or that two of them ran, is an error.
 run_tests() {
   local _wt="$1" _out="$2" _files="$3" _d _i _rc=0 _one _pids=()
@@ -112,19 +112,22 @@ import json
 import os
 
 LARGE = 150
+SLOW = {"test_openai_surface_live.py": 8}  # how much longer one of its tests takes than an ordinary one
 
 
 def groups_of(files, how_many):
-    """The number of its group for each test. `files` has the file of each test, in their order."""
-    count, room = collections.Counter(files), [0] * how_many
-    whole = {}
-    for name in sorted((n for n in count if count[n] <= LARGE), key=lambda n: (-count[n], n)):
-        whole[name] = room.index(min(room))
-        room[whole[name]] += count[name]
-    seen, result = collections.Counter(), []
-    for name in files:
-        result.append(whole[name] if name in whole else seen[name] * how_many // count[name])
-        seen[name] += 1
+    """The number of its group for each test. `files` has the file of each test, in their order.
+
+    Each group is one piece of that order. So whatever ran before a test in the same group runs before it without groups, too, and a test
+    that leaves something behind can't meet others than before.
+    """
+    weights = [SLOW.get(name.split("/")[-1], 1) for name in files]
+    count, whole, before, result, last = collections.Counter(files), sum(weights), 0, [], None
+    for name, weight in zip(files, weights):
+        if name != last or count[name] > LARGE:  # only a large file is divided
+            group = before * how_many // whole
+        result.append(group)
+        before, last = before + weight, name
     return result
 
 
