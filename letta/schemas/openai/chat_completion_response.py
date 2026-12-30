@@ -205,6 +205,7 @@ def the_surface_status(exc: Exception) -> int:
         LettaInvalidArgumentError,
         LLMInsufficientCreditsError,
         MemoryRepoBusyError,
+        NoActiveRunsToCancelError,
         PendingApprovalError,
     )
     from letta.services.in_process_lock import InProcessLockBusy
@@ -218,7 +219,7 @@ def the_surface_status(exc: Exception) -> int:
     if isinstance(the_code, int) and the_code in _THE_SURFACE_ERRORS:
         return the_code
 
-    if isinstance(exc, (ConversationBusyError, MemoryRepoBusyError, PendingApprovalError, InProcessLockBusy)):
+    if isinstance(exc, (ConversationBusyError, MemoryRepoBusyError, NoActiveRunsToCancelError, PendingApprovalError, InProcessLockBusy)):
         return 409
     if isinstance(exc, (InsufficientCreditsError, LLMInsufficientCreditsError)):
         return 402

@@ -5588,6 +5588,32 @@ def test_the_stop_of_a_waiting_chat_leaves_a_running_conversation_alone(the_vllm
     assert (the_rows[the_waiting.id], the_rows[the_run.id]) == ("cancelled", "completed")
 
 
+@pytest.mark.parametrize("where", ["the agent's own chat", "a conversation"])
+def test_one_stop_is_enough_for_a_run_that_did_not_get_to_its_end(the_vllm_world, where):
+    """The question stands in the chat, but the run still counts as running: for an instant, or for ever if the server crashed there."""
+    import asyncio
+
+    from sqlalchemy import update
+
+    from letta.orm.run import Run
+    from letta.server.db import db_registry
+
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_conversation = _a_conversation_with(the_vllm_world, the_agent) if where == "a conversation" else None
+    _late, the_run = _it_waits(the_vllm_world, the_agent, the_conversation, "an approval")
+
+    async def _it_still_runs():
+        async with db_registry.async_session() as session:
+            await session.execute(update(Run).where(Run.id == the_run.id).values(status="running", stop_reason=None, completed_at=None))
+            await session.commit()
+
+    asyncio.run(_it_still_runs())
+    assert _stop_the_wait(the_vllm_world, "the conversation's cancel", the_run).status_code == 200
+    _STATE.requests, _STATE.answers = [], [{"text": "all is well"}]
+    assert _send(the_vllm_world, "conversation plain" if the_conversation else "agent plain", the_agent, the_conversation, "go on")[0] == 200
+    _every_call_has_one_result(_STATE.requests[-1])
+
+
 @pytest.mark.parametrize("the_seconds, the_status", [(1, 200), (6, 409)])
 def test_a_stop_waits_a_moment_for_the_lock_and_never_takes_it_away(the_vllm_world, the_seconds, the_status):
     """The turn that asked may hold the lock for an instant after its last word. Whoever holds it longer goes on with the chat."""

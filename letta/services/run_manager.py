@@ -718,8 +718,10 @@ class RunManager:
         if run.stop_reason == StopReasonType.requires_approval:
             await self.stop_a_wait(run.agent_id, run.conversation_id, actor, attribution, run_id=run_id)
             return
-        # The turn that runs writes its own messages. Nothing is written for it here
+        # The turn that runs writes its own messages, and nothing is written for it here ...
         await self.stop_run(run, actor, attribution)
+        # ... unless its question to somebody outside stands in the chat already: between that and the end of the run, or after a crash
+        await self.stop_a_wait(run.agent_id, run.conversation_id, actor, attribution, run_id=run_id)
 
     async def stop_a_wait(
         self,
@@ -745,14 +747,15 @@ class RunManager:
         try:
             agent_state = await self.agent_manager.get_agent_by_id_async(agent_id=agent_id, actor=actor)
             messages = await self._the_chat(agent_state, conversation_id, actor)
-            if not messages or not messages[-1].is_approval_request() or not messages[-1].run_id:
+            if not messages or not messages[-1].is_approval_request():
                 return None
-            if run_id is not None and messages[-1].run_id != run_id:
+            waits = messages[-1].run_id or run_id  # an old message may not name its run
+            if waits is None or (run_id is not None and waits != run_id):
                 return None
-            run = await self.get_run_by_id(run_id=messages[-1].run_id, actor=actor)
+            run = await self.get_run_by_id(run_id=waits, actor=actor)
             # first the refusals: once the run counts as stopped, nobody looks for its open calls again
             await self._refuse_the_open_calls(agent_state, conversation_id, messages, run, actor, attribution)
-            return await self.stop_run(run, actor, attribution)
+            return run if run.status == RunStatus.cancelled else await self.stop_run(run, actor, attribution)
         finally:
             await redis_client.release_conversation_lock(lock_key, token=token)
 
