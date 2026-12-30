@@ -43,7 +43,7 @@ def toy(tmp_path):
 
     # The hook runs inside `git push`, which exports GIT_DIR (and friends) for the repository being pushed.
     # Every git call here, and the hook under test, must see only the throwaway repo: strip all GIT_* vars.
-    clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PYTEST"))}
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PYTEST", "PRE_PUSH"))}
     clean_env.pop("VIRTUAL_ENV", None)
     clean_env["GIT_CONFIG_NOSYSTEM"] = "1"
     clean_env["HOME"] = str(tmp_path)  # no global config either: identity comes only from the toy repo
@@ -67,9 +67,9 @@ def toy(tmp_path):
         git("commit", "-qm", msg)
         return git("rev-parse", "HEAD")
 
-    def push(remote_sha, ref="refs/heads/x"):
+    def push(remote_sha, ref="refs/heads/x", more=None):
         head = git("rev-parse", "HEAD")
-        env = dict(clean_env)
+        env = {**clean_env, **(more or {})}
         env["PYTHON"] = str(shim)
         return subprocess.run(
             ["bash", "scripts/hooks/pre-push"],
@@ -221,7 +221,7 @@ def _folder_toy(tmp_path, folder):
     ruff_line = f'exec "{ruff}" "$@"' if ruff else f'exec "{sys.executable}" -m ruff "$@"'
     shim.write_text(f'#!/bin/bash\nif [ "$1" = "-m" ] && [ "$2" = "ruff" ]; then shift 2; {ruff_line}; fi\nexec "{sys.executable}" "$@"\n')
     shim.chmod(0o755)
-    clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PYTEST"))}
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PYTEST", "PRE_PUSH"))}
     clean_env.pop("VIRTUAL_ENV", None)
     clean_env["GIT_CONFIG_NOSYSTEM"] = "1"
     clean_env["HOME"] = str(tmp_path)
@@ -401,3 +401,70 @@ def test_a_stage_push_with_nothing_to_run_is_refused(toy):
     toy.commit({"a.py": "A = 1\n"}, "work")
     r = toy.push(base, STAGE)
     assert r.returncode == 1 and "no test files found" in r.stderr
+
+
+# --- the tests run in groups, side by side ---
+
+
+def _that_write_down(folder, how_many):
+    """Tests that leave a line each time they run."""
+    return (
+        "import os, pathlib, pytest\n\n\n"
+        f'@pytest.mark.parametrize("n", range({how_many}))\n'
+        "def test_one(n):\n"
+        f'    with open(pathlib.Path({str(folder)!r}) / "ran", "a") as f:\n'
+        '        f.write(f"{pathlib.Path(__file__).name} {n} {os.getpid()}\\n")\n'
+    )
+
+
+def test_each_test_runs_once_and_a_large_file_is_divided(toy, tmp_path):
+    files = {f"tests/reviewer/test_{name}.py": _that_write_down(tmp_path, n) for name, n in (("large", 300), ("b", 7), ("c", 1), ("d", 40))}
+    base = toy.commit(files, "base")
+    toy.commit({"a.py": "A = 1\n"}, "work")
+    r = toy.push(base)
+    assert r.returncode == 0 and "348 passed (348 tests in 6 groups)" in r.stdout, r.stdout + r.stderr
+    ran = [line.split() for line in (tmp_path / "ran").read_text().splitlines()]
+    assert len(ran) == 348 == len({(file, n) for file, n, _ in ran})
+    groups = {name: {pid for file, _, pid in ran if file == f"test_{name}.py"} for name in ("large", "d")}
+    assert (len(groups["large"]), len(groups["d"])) == (6, 1)
+
+
+ENDS_EARLY = {
+    "the process ends well": "import os\ndef test_a():\n    os._exit(0)\ndef test_b():\n    pass\n",
+    "the process is killed": "import os, signal\ndef test_a():\n    os.kill(os.getpid(), signal.SIGKILL)\n",
+    "pytest is told to stop": "import pytest\ndef test_a():\n    pytest.exit('enough', returncode=0)\ndef test_b():\n    pass\n",
+    "it stops as after a failure": "import pytest\ndef test_a():\n    pytest.exit('enough', returncode=1)\ndef test_b():\n    pass\n",
+    "each group sees other tests": "import os, pytest\n@pytest.mark.parametrize('n', [os.getpid()])\ndef test_a(n):\n    pass\n",
+}
+
+
+@pytest.mark.parametrize("text", list(ENDS_EARLY.values()), ids=list(ENDS_EARLY))
+def test_a_group_that_is_not_complete_blocks(toy, text):
+    """Also if the same happened at the remote tip: nobody knows what the missing tests would have said."""
+    base = toy.commit({"tests/test_v041_a.py": PASS_T, "tests/reviewer/test_early.py": text}, "base")
+    toy.commit({"a.py": "A = 1\n"}, "work")
+    r = toy.push(base)
+    assert r.returncode == 1 and "no baseline comparison possible" in r.stderr, r.stdout + r.stderr
+
+
+def test_the_remote_tip_runs_only_the_files_with_a_failure(toy):
+    base = toy.commit({"tests/test_v041_a.py": PRE_FAIL, "tests/reviewer/test_slow.py": "raise SystemExit('the slow one ran')\n"}, "base")
+    toy.commit({"tests/reviewer/test_slow.py": PASS_T}, "work")
+    r = toy.push(base)
+    assert r.returncode == 0 and "all present at the remote tip" in r.stdout, r.stdout + r.stderr
+
+
+def test_a_failure_in_any_group_blocks(toy):
+    base = toy.commit({"tests/test_v041_a.py": PASS_T}, "base")
+    many = "import pytest\n@pytest.mark.parametrize('n', range(200))\ndef test_one(n):\n    assert n not in (3, 120, 199)\n"
+    toy.commit({"tests/reviewer/test_many.py": many}, "work")
+    r = toy.push(base)
+    assert r.returncode == 1 and all(f"test_one[{n}]" in r.stderr for n in (3, 120, 199)), r.stdout + r.stderr
+
+
+def test_nothing_is_left_behind(toy, tmp_path):
+    (tmp_path / "t").mkdir()
+    base = _base(toy)
+    toy.commit({"tests/reviewer/test_r2.py": PRE_FAIL}, "work")
+    assert toy.push(base, more={"TMPDIR": str(tmp_path / "t")}).returncode == 1
+    assert [p.name for p in (tmp_path / "t").iterdir() if not p.name.startswith("pytest-of")] == []

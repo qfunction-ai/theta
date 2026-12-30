@@ -42,8 +42,10 @@ esac
 
 # Temporary worktrees, removed on every exit path.
 _wts=()
+_running=()  # the groups of tests that run just now
 _cleanup() {
   local w
+  for w in "${_running[@]+"${_running[@]}"}"; do kill "$w" 2>/dev/null || true; done
   for w in "${_wts[@]+"${_wts[@]}"}"; do
     git -C "$ROOT" worktree remove --force "$w" >/dev/null 2>&1 || true
     rm -rf "$w" "${w}.out" 2>/dev/null || true
@@ -89,6 +91,115 @@ tests_of() {
       } | sort -u | while IFS= read -r _f; do if [ -f "$1/${_f}" ]; then echo "${_f}"; fi; done ;;
     *) (cd "$1" && ls tests/test_v041_*.py "$2"/*.py 2>/dev/null) || true ;;
   esac
+}
+
+# How many groups of tests run side by side. Each one is a process of its own.
+AT_ONCE="${PRE_PUSH_AT_ONCE:-6}"
+case "${AT_ONCE}" in [1-9]|1[0-6]) ;; *) echo "pre-push: PRE_PUSH_AT_ONCE has to be a number from 1 to 16" >&2; exit 1 ;; esac
+
+# run_tests WT OUT FILES: run FILES in the worktree WT, in ${AT_ONCE} groups side by side. OUT gets what they say, with one line for all of
+# them at the end. The exit code is pytest's own: 0, 1 for tests that failed, anything else for a run that isn't complete.
+#
+# Every group collects all tests and takes its share, so the groups agree on what there is. A large file is divided, a small one stays whole.
+# In the end the shares are added up: a test that no group ran, or that two of them ran, is an error.
+run_tests() {
+  local _wt="$1" _out="$2" _files="$3" _d _i _rc=0 _one _pids=()
+  _d="$(mktemp -d)"
+  _wts+=("${_d}")
+  cat > "${_d}/pre_push_groups.py" <<'PY'
+import collections
+import json
+import os
+
+LARGE = 150
+
+
+def groups_of(files, how_many):
+    """The number of its group for each test. `files` has the file of each test, in their order."""
+    count, room = collections.Counter(files), [0] * how_many
+    whole = {}
+    for name in sorted((n for n in count if count[n] <= LARGE), key=lambda n: (-count[n], n)):
+        whole[name] = room.index(min(room))
+        room[whole[name]] += count[name]
+    seen, result = collections.Counter(), []
+    for name in files:
+        result.append(whole[name] if name in whole else seen[name] * how_many // count[name])
+        seen[name] += 1
+    return result
+
+
+def pytest_collection_modifyitems(config, items):
+    mine, how_many = int(os.environ["PRE_PUSH_GROUP"]), int(os.environ["PRE_PUSH_GROUPS"])
+    groups = groups_of([item.nodeid.split("::")[0] for item in items], how_many)
+    config.pre_push = {"all": [item.nodeid for item in items], "mine": [i for i, group in enumerate(groups) if group == mine], "ran": 0}
+    items[:] = [items[i] for i in config.pre_push["mine"]]
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    CONFIG[0].pre_push["ran"] += 1
+
+
+CONFIG = []
+
+
+def pytest_configure(config):
+    CONFIG[:] = [config]
+
+
+def pytest_sessionfinish(session, exitstatus):
+    said = getattr(session.config, "pre_push", None)
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if said is not None:
+        counts = {kind: len(reporter.stats.get(kind, [])) for kind in ("failed", "error", "passed", "skipped", "xfailed", "xpassed")}
+        with open(os.environ["PRE_PUSH_SAID"], "w", encoding="utf-8") as f:
+            json.dump({**said, "counts": counts, "exit": int(exitstatus)}, f)
+PY
+  cat > "${_d}/add_up.py" <<'PY'
+import collections
+import json
+import sys
+from pathlib import Path
+
+folder, codes = Path(sys.argv[1]), [int(c) for c in sys.argv[2:]]
+try:
+    said = [json.loads((folder / f"{i}.json").read_text(encoding="utf-8")) for i in range(len(codes))]
+except (OSError, ValueError):
+    print("a group of tests ended without saying what it ran")
+    sys.exit(3)
+everything = said[0]["all"]
+if not everything:
+    print("no tests ran")
+    sys.exit(5)
+if any(s["all"] != everything for s in said) or sorted(i for s in said for i in s["mine"]) != list(range(len(everything))):
+    print("the groups of tests don't add up to all tests")
+    sys.exit(3)
+for code, s in zip(codes, said):
+    if code != s["exit"] or not (code in (0, 1) or (code == 5 and not s["mine"])) or s["ran"] != len(s["mine"]):
+        print(f"a group of tests isn't complete: exit code {code}, {s['ran']} of {len(s['mine'])}")
+        sys.exit(code if code > 1 else 3)
+total = collections.Counter()
+for s in said:
+    total.update(s["counts"])
+print(", ".join(f"{n} {kind}" for kind, n in total.items() if n) + f" ({len(everything)} tests in {len(codes)} groups)")
+sys.exit(1 if 1 in codes else 0)
+PY
+  for ((_i = 0; _i < AT_ONCE; _i++)); do
+    # shellcheck disable=SC2086  # a list of paths without spaces
+    ( cd "${_wt}" && PRE_PUSH_GROUP="${_i}" PRE_PUSH_GROUPS="${AT_ONCE}" PRE_PUSH_SAID="${_d}/${_i}.json" \
+        PYTHONPATH="${_wt}:${_d}" exec "$PY" -m pytest ${_files} -q --no-header -p no:cacheprovider -p pre_push_groups -rfE ) > "${_d}/${_i}.out" 2>&1 < /dev/null &
+    _pids+=("$!")
+  done
+  _running=("${_pids[@]}")
+  local _codes=()
+  for _i in "${_pids[@]}"; do
+    _one=0
+    wait "${_i}" || _one=$?
+    _codes+=("${_one}")
+  done
+  _running=()
+  for ((_i = 0; _i < AT_ONCE; _i++)); do cat "${_d}/${_i}.out"; done > "${_out}"
+  "$PY" -I "${_d}/add_up.py" "${_d}" "${_codes[@]}" >> "${_out}" 2>&1 || _rc=$?
+  return "${_rc}"
 }
 
 # check_commit NEW OLD REF: run every check on commit NEW, with OLD (the remote's
@@ -185,8 +296,7 @@ check_commit() {
   echo "pre-push: $(printf '%s\n' "${_tests}" | wc -l | tr -d ' ') test file(s) for ${_ref:-a run by hand}"
   _pt_out="$(mktemp)"
   set +e  # P0-10: the pytest exit code and empty greps are handled explicitly below
-  # shellcheck disable=SC2086  # a list of paths without spaces
-  ( cd "${WT}" && PYTHONPATH="${WT}" "$PY" -m pytest ${_tests} -q --no-header -p no:cacheprovider -rfE ) > "${_pt_out}" 2>&1
+  run_tests "${WT}" "${_pt_out}" "${_tests}"
   _pytest_rc=$?
   set -e
   tail -1 "${_pt_out}"
@@ -214,12 +324,13 @@ check_commit() {
       echo "pytest FAILED on ${_new:0:9} (the baseline ${_base:0:9} has neither tests/security nor tests/reviewer — no baseline comparison possible)" >&2
       exit 1
     fi
-    _tests="$(tests_of "${_bwt}" "${TF_BL}" "${_ref}" "$(printf '%s\n' "${changed}" | sed "s|^${TF}/|${TF_BL}/|")")"
+    # Only the files in which something failed: nothing else can change the answer.
+    _tests="$(printf '%s\n' "${_now}" | sed -E 's/^(FAILED|ERROR) //; s/::.*//' | sed "s|^${TF}/|${TF_BL}/|" | sort -u |
+      while IFS= read -r f; do if [ -f "${_bwt}/${f}" ]; then echo "${f}"; fi; done)"
     : > "${_bwt}.out"
     if [ -n "${_tests}" ]; then  # empty: every test that failed is a new one
       set +e
-      # shellcheck disable=SC2086
-      ( cd "${_bwt}" && PYTHONPATH="${_bwt}" "$PY" -m pytest ${_tests} -q --no-header -p no:cacheprovider -rfE ) > "${_bwt}.out" 2>&1
+      run_tests "${_bwt}" "${_bwt}.out" "${_tests}"
       set -e
     fi
     _bl="$(grep -E '^(FAILED|ERROR) ' "${_bwt}.out" | sed -E "s| - .*||; s|^FAILED ${TF_BL}/|FAILED ${TF}/|; s|^ERROR ${TF_BL}/|ERROR ${TF}/|" | sort -u || true)"
