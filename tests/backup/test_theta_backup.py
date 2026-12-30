@@ -3,11 +3,13 @@
 Needs Docker, `age`, and the image in THETA_IMAGE. `scripts/checks/backup_tests.sh` runs it. THETA_TEST_FILES names more Compose files.
 
   create  --project P --to FOLDER --recipient age1… --keys-to FOLDER --keys-recipient age1…
-          prints the folder of the data and the file of the keys. The server keeps running.
+          makes a new folder in --to and a new file in --keys-to, and prints both. What's there already stays. The server keeps running.
   check   --data FOLDER --identity FILE --keys FILE --keys-identity FILE
           reads everything through. Needs no Docker.
   restore --project P, and the four of `check`
           into an installation whose containers exist and have never run (`docker compose up --no-start`).
+
+It works with the containers that are there, whatever Compose files made them, from any folder and without THETA_IMAGE.
 """
 
 import json
@@ -28,6 +30,9 @@ SCRIPT = ROOT / "scripts/theta-backup.sh"
 FILES = [ROOT / "deploy/compose.yaml", *filter(None, os.environ.get("THETA_TEST_FILES", "").split(":"))]
 WORD = "zebra-harbor-" + uuid.uuid4().hex[:8]  # stands in the data of the installation
 pytestmark = pytest.mark.skipif(not shutil.which("age") or not shutil.which("docker"), reason="needs age and Docker")
+
+
+ANYWHERE = {"cwd": "/", "env": {name: value for name, value in os.environ.items() if name != "THETA_IMAGE"}}
 
 
 def run(*command, input=None, ok=True, **more):
@@ -125,8 +130,9 @@ def create(installation, keys, to, *more, ok=True, data="data", secret="keys", k
     keys_to = keys_to or Path(to).parent / (Path(to).name + "-keys")
     for folder in (to, keys_to):
         Path(folder).mkdir(exist_ok=True)
+    where = ANYWHERE | {"env": ANYWHERE["env"] | (env or {})}
     arguments = ["--to", to, "--recipient", keys[data][0], "--keys-to", keys_to, "--keys-recipient", keys[secret][0]]
-    return run("bash", SCRIPT, "create", "--project", installation.project, *arguments, *more, ok=ok, env=env)
+    return run("bash", SCRIPT, "create", "--project", installation.project, *arguments, *more, ok=ok, **where)
 
 
 def parts(done):
@@ -146,7 +152,7 @@ def given(backup, keys, data="data", secret="keys"):
 
 
 def check(backup, keys, **names):
-    return run("bash", SCRIPT, "check", *given(backup, keys, **names), ok=False)
+    return run("bash", SCRIPT, "check", *given(backup, keys, **names), ok=False, **ANYWHERE)
 
 
 @pytest.fixture
@@ -159,7 +165,7 @@ def fresh():
 
 
 def restore(installation, backup, keys, ok=True, **names):
-    return run("bash", SCRIPT, "restore", "--project", installation.project, *given(backup, keys, **names), ok=ok)
+    return run("bash", SCRIPT, "restore", "--project", installation.project, *given(backup, keys, **names), ok=ok, **ANYWHERE)
 
 
 FILLED = ("theta-keys", "theta-database", "theta-state", "theta-agent-files", "theta-secrets-server", "theta-audit-state")
@@ -252,7 +258,7 @@ def test_the_keys_never_lie_in_the_clear(used, keys, tmp_path):
 
     looking = threading.Thread(target=look)
     looking.start()
-    create(used, keys, tmp_path / "b", env={**os.environ, "TMPDIR": str(temporary)})
+    create(used, keys, tmp_path / "b", env={"TMPDIR": str(temporary)})
     over.set()
     looking.join()
     assert not found and not list(temporary.iterdir())
@@ -274,7 +280,7 @@ def test_nothing_is_guessed(used, keys, tmp_path, missing):
         "--keys-recipient": keys["keys"][0],
     }
     del given[missing]
-    done = run("bash", SCRIPT, "create", *(x for pair in given.items() for x in pair), ok=False)
+    done = run("bash", SCRIPT, "create", *(x for pair in given.items() for x in pair), ok=False, **ANYWHERE)
     assert done.returncode != 0 and missing in done.stdout + done.stderr and not list(tmp_path.iterdir())
 
 
@@ -300,6 +306,25 @@ def test_a_database_that_is_down_leaves_nothing_behind(used, keys, tmp_path):
     assert done.returncode != 0 and not list((tmp_path / "b").iterdir()) and not list((tmp_path / "b-keys").iterdir())
 
 
+def test_one_every_night_and_the_older_ones_stay(used, keys, tmp_path):
+    """All of them go to the same two folders. Neither a new one nor one that fails touches what's there."""
+    (tmp_path / "b").mkdir()
+    (tmp_path / "b" / "mine.txt").write_text("not a backup")
+    first = parts(create(used, keys, tmp_path / "b"))
+    time.sleep(1.1)
+    second = parts(create(used, keys, tmp_path / "b"))
+    assert first[0] != second[0] and first[1] != second[1]
+    used.compose("stop", "theta-db")
+    try:
+        assert create(used, keys, tmp_path / "b", ok=False).returncode != 0
+    finally:
+        used.compose("start", "theta-db")
+        used.up()
+    assert sorted(tmp_path.glob("b/*")) == sorted([first[0], second[0], tmp_path / "b" / "mine.txt"])
+    assert sorted(tmp_path.glob("b-keys/*")) == sorted([first[1], second[1]])
+    assert [check(a_backup, keys).returncode for a_backup in (first, second)] == [0, 0]
+
+
 def test_a_failing_step_in_the_middle_of_a_pipe(used, keys, tmp_path):
     """`pg_dump | age` ends with the success of `age`, whatever happened before it."""
     used.sql("ALTER TABLE public.a_note RENAME TO a_note_2; CREATE VIEW public.a_note AS SELECT 1/0 AS x")
@@ -310,7 +335,7 @@ def test_a_failing_step_in_the_middle_of_a_pipe(used, keys, tmp_path):
     )
     (folder / "docker").chmod(0o755)
     try:
-        done = create(used, keys, tmp_path / "b", ok=False, env={**os.environ, "PATH": f"{folder}:{os.environ['PATH']}"})
+        done = create(used, keys, tmp_path / "b", ok=False, env={"PATH": f"{folder}:{os.environ['PATH']}"})
     finally:
         used.sql("DROP VIEW public.a_note; ALTER TABLE public.a_note_2 RENAME TO a_note")
     assert done.returncode != 0 and not list((tmp_path / "b").iterdir()) and not list((tmp_path / "b-keys").iterdir())
