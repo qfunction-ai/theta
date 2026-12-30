@@ -7,7 +7,8 @@ set -euo pipefail
 NAME=theta-test-postgres-$$
 POSTGRES_PASSWORD=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 export POSTGRES_PASSWORD  # Docker takes it from here, so it stands in no command
-IMAGE=$(sed -n 's/^FROM \(pgvector[^ ]*\) AS builder$/\1/p' "$(dirname "$0")/../../Dockerfile")
+IMAGE=$(sed -n 's/^ *image: \(pgvector[^ ]*@sha256:[0-9a-f]*\)$/\1/p' "$(dirname "$0")/../../deploy/compose.yaml")  # the one that Theta comes with
+[ -n "$IMAGE" ] || { echo "deploy/compose.yaml names no image of Postgres" >&2; exit 1; }
 docker run -d --rm --name "$NAME" --memory 1g --cpus 2 --pids-limit 256 -e POSTGRES_PASSWORD -p 127.0.0.1::5432 "$IMAGE" >/dev/null
 trap 'docker stop -t 5 "$NAME" >/dev/null' EXIT
 for i in $(seq 61); do

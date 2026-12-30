@@ -90,3 +90,23 @@ def test_the_quick_start_is_two_commands():
 def test_the_first_lines_of_a_quick_start_warn_about_nothing_old():
     text = (ROOT / "README.md").read_text()
     assert not re.search(r"-v [\w-]+:/data/letta\b", text)
+
+
+def test_the_postgres_for_the_tests_is_the_one_of_the_containers():
+    """scripts/checks/with_postgres.sh reads its image from the Compose file. A program in the place of Docker shows which one it takes."""
+    import os
+    import subprocess
+    import tempfile
+
+    import yaml
+
+    image = yaml.safe_load((ROOT / "deploy/compose.yaml").read_text())["services"]["theta-db"]["image"]
+    with tempfile.TemporaryDirectory() as folder:
+        docker = Path(folder) / "docker"
+        docker.write_text('#!/bin/sh\nfor last; do :; done\n[ "$1" != run ] || { echo "$last" > "$0.said"; exit 7; }\n')
+        docker.chmod(0o755)
+        env = {"PATH": f"{folder}:{os.environ['PATH']}"}
+        done = subprocess.run(
+            ["bash", str(ROOT / "scripts/checks/with_postgres.sh"), "true"], env=env, capture_output=True, text=True, timeout=30
+        )
+        assert done.returncode == 7 and (Path(folder) / "docker.said").read_text().strip() == image, done.stderr
