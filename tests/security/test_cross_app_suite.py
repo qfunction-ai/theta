@@ -704,7 +704,8 @@ def suite_app(world):
 # one persistent loop for every request and provisioning call: the
 # aiosqlite connections keep their thread and file locks tied to it, and
 # a torn-down loop with an open write transaction (the middleware's
-# last-used update) would leave the database file locked
+# last-used update) would leave the database file locked. A second loop
+# would wait for that transaction for ever, because this one stands still
 _LOOP = None
 
 
@@ -2529,9 +2530,8 @@ def the_identity_config_is_removed_afterwards():
             await session.commit()
 
     try:
-        import asyncio
 
-        asyncio.run(_remove())
+        _run(_remove())
     except Exception:
         pass
 
@@ -3257,7 +3257,7 @@ def test_two_concurrent_non_streaming_turns_get_exactly_one_busy_409(world, suit
     async def _both():
         return await asyncio.gather(_one_turn(), _one_turn())
 
-    the_responses = asyncio.run(_both())
+    the_responses = _run(_both())
 
     # exactly one of them was refused with the busy 409
     the_busy = [a_response for a_response in the_responses if a_response.status_code == 409]
@@ -3413,7 +3413,6 @@ def _the_conversations_the_caller_may_not_name(world, suite_app, assertion, agen
     deleted one. An invented id proves only that the id is not there;
     a real row proves the check refuses a conversation that EXISTS.
     """
-    import asyncio
     import uuid
 
     from letta.server.db import db_registry
@@ -3495,7 +3494,7 @@ def _the_conversations_the_caller_may_not_name(world, suite_app, assertion, agen
             "deleted": the_deleted,
         }
 
-    return asyncio.run(_go())
+    return _run(_go())
 
 
 def _the_default_conversation_id(world, suite_app, assertion, agent_id, token):
@@ -3507,7 +3506,6 @@ def _the_default_conversation_id(world, suite_app, assertion, agent_id, token):
     module. That keeps the case's failure on a tree that has no
     service module an ASSERTION and not an ImportError.
     """
-    import asyncio
 
     from letta.server.db import db_registry
 
@@ -3530,7 +3528,7 @@ def _the_default_conversation_id(world, suite_app, assertion, agent_id, token):
             ).scalar_one_or_none()
             return the_row.id if the_row is not None else None
 
-    return asyncio.run(_go())
+    return _run(_go())
 
 
 
@@ -3616,7 +3614,6 @@ def _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token)
     The turn's STATUS is checked: a refused turn created no
     conversation, and the case would then read somebody else's.
     """
-    import asyncio
 
     from letta.server.db import db_registry
 
@@ -3654,7 +3651,7 @@ def _the_conversation_after_a_turn(world, suite_app, assertion, agent_id, token)
             ).scalar_one_or_none()
             return the_row.id if the_row is not None else None
 
-    return asyncio.run(_go())
+    return _run(_go())
 
 
 def test_the_latest_mirror_names_the_conversation_too(world, suite_app, the_identity_config_is_removed_afterwards):
@@ -3667,7 +3664,6 @@ def test_the_latest_mirror_names_the_conversation_too(world, suite_app, the_iden
     The mirror is the PRODUCTION app's: the suite's own app registers
     the /v1 routes only.
     """
-    import asyncio
 
     import httpx
 
@@ -3694,7 +3690,7 @@ def test_the_latest_mirror_names_the_conversation_too(world, suite_app, the_iden
                 },
             )
 
-    response = asyncio.run(_go())
+    response = _run(_go())
 
     assert response.status_code == 404, f"the answer was {response.status_code}: {response.text[:200]}"
     # and it is the FIXED 404 - the same body the /v1 path gives
@@ -3750,7 +3746,7 @@ def test_two_concurrent_turns_on_one_conversation_get_the_busy_409(world, suite_
     async def _both():
         return await asyncio.gather(_one_turn(), _one_turn())
 
-    the_responses = asyncio.run(_both())
+    the_responses = _run(_both())
 
     # one of them was refused with the busy 409
     the_busy = [a_response for a_response in the_responses if a_response.status_code == 409]
@@ -3782,7 +3778,6 @@ def test_two_sequential_turns_succeed_without_redis_and_without_run_tracking(wor
     409s after the first turn. The lock is released on the paths where
     no run update will release it, and this case is what proves it.
     """
-    import asyncio
 
     import httpx
 
@@ -3814,8 +3809,8 @@ def test_two_sequential_turns_succeed_without_redis_and_without_run_tracking(wor
             )
 
     try:
-        the_first = asyncio.run(_one_turn())
-        the_second = asyncio.run(_one_turn())
+        the_first = _run(_one_turn())
+        the_second = _run(_one_turn())
     finally:
         the_settings.track_agent_run = the_was
 
@@ -3835,7 +3830,6 @@ def test_a_turn_succeeds_after_the_run_creation_failed(world, suite_app, the_ide
     The run's creation can raise, and then no run update will release
     the lock either - so the lock is released on that path too.
     """
-    import asyncio
 
     import httpx
 
@@ -3874,14 +3868,14 @@ def test_a_turn_succeeds_after_the_run_creation_failed(world, suite_app, the_ide
         # the first turn fails - the run could not be created - but
         # the lock must not be left behind
         try:
-            asyncio.run(_one_turn())
+            _run(_one_turn())
         except RuntimeError:
             # the turn failed, which is what the case arranges
             pass
     finally:
         the_streaming.StreamingService._create_run = the_real
 
-    the_second = asyncio.run(_one_turn())
+    the_second = _run(_one_turn())
 
     # the turn is 200: not merely not-409
     assert the_second.status_code == 200, (
@@ -3898,7 +3892,6 @@ def test_a_full_resend_through_the_route_is_accepted(world, suite_app, the_ident
     has its earlier turns DROPPED, and the trailing block of user
     turns is delivered. The refusal of a normal resend was a bug.
     """
-    import asyncio
 
     import httpx
 
@@ -3929,7 +3922,7 @@ def test_a_full_resend_through_the_route_is_accepted(world, suite_app, the_ident
                 },
             )
 
-    the_response = asyncio.run(_go())
+    the_response = _run(_go())
 
     assert the_response.status_code != 400, f"the resend was refused: {the_response.text[:300]}"
     assert "no new user message" not in the_response.text.lower(), (
@@ -3944,7 +3937,6 @@ def test_the_discarded_counts_reach_the_runs_metadata(world, suite_app, the_iden
     and the server dropped. Never the content - a discarded system
     prompt can carry anything.
     """
-    import asyncio
 
     import httpx
 
@@ -3973,7 +3965,7 @@ def test_the_discarded_counts_reach_the_runs_metadata(world, suite_app, the_iden
                 },
             )
 
-    asyncio.run(_go())
+    _run(_go())
 
     # the run's metadata, read back
     async def _the_counts():
@@ -3995,7 +3987,7 @@ def test_the_discarded_counts_reach_the_runs_metadata(world, suite_app, the_iden
             # 'metadata' is the ORM's own)
             return [dict(a_row.metadata_ or {}) for a_row in the_rows]
 
-    the_metadatas = asyncio.run(_the_counts())
+    the_metadatas = _run(_the_counts())
 
     the_found = None
     for a_metadata in the_metadatas:
@@ -4031,7 +4023,6 @@ def test_no_redis_with_more_than_one_worker_refuses_with_503(world, suite_app, t
     is read from the settings OBJECT, the way the route reads it. It
     does not rely on `letta.settings` being shadowed.
     """
-    import asyncio
 
     import httpx
 
@@ -4061,7 +4052,7 @@ def test_no_redis_with_more_than_one_worker_refuses_with_503(world, suite_app, t
                     },
                 )
 
-        the_response = asyncio.run(_go())
+        the_response = _run(_go())
     finally:
         the_settings.uvicorn_workers = the_workers_was
 
@@ -4079,7 +4070,6 @@ def test_each_refused_role_is_refused(world, suite_app, the_identity_config_is_r
     has no trailing user turn, and without this the refusal would be
     "no new user message" for all of them.
     """
-    import asyncio
 
     import httpx
 
@@ -4194,7 +4184,7 @@ def test_each_refused_role_is_refused(world, suite_app, the_identity_config_is_r
             "an assistant turn with tool_calls cannot be given to the agent",
         ),
     ):
-        the_response = asyncio.run(_a_turn(the_messages))
+        the_response = _run(_a_turn(the_messages))
         the_refusals[the_label] = the_response.text.lower()
 
         # each refusal is a 400, and it carries the surface's ONE
@@ -4221,7 +4211,6 @@ def test_the_delivered_turns_are_capped(world, suite_app, the_identity_config_is
     The caps are 32 turns, 32000 characters per turn and 128000 in
     total - and they are the server's, so the client cannot raise them.
     """
-    import asyncio
 
     import httpx
 
@@ -4246,20 +4235,20 @@ def test_the_delivered_turns_are_capped(world, suite_app, the_identity_config_is
             )
 
     # too many turns
-    the_response = asyncio.run(_a_turn([{"role": "user", "content": "a"} for _ in range(33)]))
+    the_response = _run(_a_turn([{"role": "user", "content": "a"} for _ in range(33)]))
     assert the_response.status_code == 400, f"33 turns were accepted: {the_response.text[:200]}"
 
     # one turn too long
-    the_response = asyncio.run(_a_turn([{"role": "user", "content": "x" * 32001}]))
+    the_response = _run(_a_turn([{"role": "user", "content": "x" * 32001}]))
     assert the_response.status_code == 400, f"a 32001-character turn was accepted: {the_response.text[:200]}"
 
     # and the total: several turns that are each under the per-turn cap
     # but together over the total
-    the_response = asyncio.run(_a_turn([{"role": "user", "content": "x" * 32000} for _ in range(5)]))
+    the_response = _run(_a_turn([{"role": "user", "content": "x" * 32000} for _ in range(5)]))
     assert the_response.status_code == 400, f"the total cap was not enforced: {the_response.text[:200]}"
 
     # and a turn AT the cap is fine
-    the_response = asyncio.run(_a_turn([{"role": "user", "content": "x" * 32000}]))
+    the_response = _run(_a_turn([{"role": "user", "content": "x" * 32000}]))
     assert the_response.status_code != 400, f"a turn at the cap was refused: {the_response.text[:200]}"
 
 
@@ -4310,7 +4299,7 @@ def test_two_concurrent_turns_with_tracking_off_get_exactly_one_busy_409(world, 
         return await asyncio.gather(_one_turn(), _one_turn())
 
     try:
-        the_responses = asyncio.run(_both())
+        the_responses = _run(_both())
     finally:
         the_settings.track_agent_run = the_was
 
@@ -4347,7 +4336,6 @@ def test_the_latest_legacy_path_names_the_conversation_too(world, suite_app, the
     registers the /v1 routes only, so the /latest mirror is not
     there.
     """
-    import asyncio
 
     import httpx
 
@@ -4374,7 +4362,7 @@ def test_the_latest_legacy_path_names_the_conversation_too(world, suite_app, the
                 },
             )
 
-    the_response = asyncio.run(_go())
+    the_response = _run(_go())
 
     assert the_response.status_code == 404, (
         f"the answer was {the_response.status_code}: {the_response.text[:200]}"
@@ -4686,7 +4674,6 @@ def test_the_unsupported_parameters_are_refused(world, suite_app, the_identity_c
     the refusal is a 400 - and it is checked on the RAW body, before
     the conversation is resolved.
     """
-    import asyncio
 
     import httpx
 
@@ -4728,7 +4715,7 @@ def test_the_unsupported_parameters_are_refused(world, suite_app, the_identity_c
         the_results["sampling"] = the_response.status_code
         return the_results
 
-    the_results = asyncio.run(_go())
+    the_results = _run(_go())
 
     for a_parameter, a_status in the_results.items():
         if a_parameter == "sampling":
