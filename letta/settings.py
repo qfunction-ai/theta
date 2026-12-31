@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal, Optional
 from urllib.parse import quote
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Load config file and apply to environment before settings are created
@@ -947,6 +947,14 @@ class TelemetrySettings(BaseSettings):
         "for each day that the server runs, so that a wrong clock deletes little. After a change from 365 to 90 it takes about a "
         "month until the older ones are gone.",
     )
+    @field_validator("security_event_retention_days", mode="before")
+    @classmethod
+    def _names_its_limits(cls, v):
+        text = str(v).strip()
+        if not (text.isascii() and text.isdigit() and 90 <= int(text) <= 3650):
+            raise ValueError("LETTA_TELEMETRY_SECURITY_EVENT_RETENTION_DAYS has to be a number of days from 90 to 3650.")
+        return int(text)
+
     provider_trace_retention_interval_minutes: int = Field(
         default=60,
         ge=1,
@@ -1028,7 +1036,10 @@ model_settings = ModelSettings()
 tool_settings = ToolSettings()
 summarizer_settings = SummarizerSettings()
 log_settings = LogSettings()
-telemetry_settings = TelemetrySettings()
+try:
+    telemetry_settings = TelemetrySettings()
+except ValidationError as e:  # every program ends here: with the sentence, not with a traceback
+    raise SystemExit("\n".join(f"{'.'.join(map(str, an_error['loc']))}: {an_error['msg']}" for an_error in e.errors())) from None
 readiness_settings = ReadinessSettings()
 
 

@@ -2369,53 +2369,27 @@ async def _process_message_background(
             include_compaction_messages=include_compaction_messages,
             billing_context=billing_context,
         )
-        runs_manager = RunManager()
-        from letta.schemas.enums import RunStatus
-        from letta.schemas.letta_stop_reason import StopReasonType
-
-        # Handle cases where stop_reason might be None (defensive)
-        if result.stop_reason and result.stop_reason.stop_reason == "cancelled":
-            run_status = RunStatus.cancelled
-            stop_reason = result.stop_reason.stop_reason
-        elif result.stop_reason:
-            run_status = RunStatus.completed
+        if result.stop_reason:
             stop_reason = result.stop_reason.stop_reason
         else:
-            # Fallback: no stop_reason set (shouldn't happen but defensive)
             logger.error(f"Run {run_id} completed without stop_reason in result, defaulting to end_turn")
-            run_status = RunStatus.completed
             stop_reason = StopReasonType.end_turn
 
-        await runs_manager.update_run_by_id_async(
+        # as after a plain request: an answer that was cut off or that nobody can read is no completed turn
+        await RunManager().update_run_by_id_async(
             run_id=run_id,
-            update=_merge_security_flags(RunUpdate(status=run_status, stop_reason=stop_reason), agent_loop),
+            update=_merge_security_flags(RunUpdate(status=stop_reason.run_status, stop_reason=stop_reason), agent_loop),
             actor=actor,
         )
 
-    except PendingApprovalError as e:
-        # Update run status to failed with specific error info
-        runs_manager = RunManager()
-        from letta.schemas.enums import RunStatus
-        from letta.schemas.letta_stop_reason import StopReasonType
-
-        await runs_manager.update_run_by_id_async(
-            run_id=run_id,
-            update=_merge_security_flags(
-                RunUpdate(status=RunStatus.failed, stop_reason=StopReasonType.error, metadata={"error": the_sentence(e)}),
-                agent_loop,
-            ),
-            actor=actor,
-        )
     except Exception as e:
-        # Update run status to failed
-        runs_manager = RunManager()
-        from letta.schemas.enums import RunStatus
-        from letta.schemas.letta_stop_reason import StopReasonType
-
-        await runs_manager.update_run_by_id_async(
+        # the agent names its reason before it raises, for example that the run took too long
+        the_loops = getattr(getattr(agent_loop, "stop_reason", None), "stop_reason", None)
+        stop_reason = the_loops if the_loops is not None and the_loops.run_status == RunStatus.failed else StopReasonType.error
+        await RunManager().update_run_by_id_async(
             run_id=run_id,
             update=_merge_security_flags(
-                RunUpdate(status=RunStatus.failed, stop_reason=StopReasonType.error, metadata={"error": the_sentence(e)}),
+                RunUpdate(status=RunStatus.failed, stop_reason=stop_reason, metadata={"error": the_sentence(e)}),
                 agent_loop,
             ),
             actor=actor,

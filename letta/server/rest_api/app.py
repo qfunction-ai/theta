@@ -1,3 +1,4 @@
+import asyncio
 import faulthandler
 import importlib.util
 import json
@@ -26,6 +27,7 @@ from starlette.middleware.cors import CORSMiddleware
 from letta.__init__ import __version__ as letta_version
 from letta.agents.exceptions import IncompatibleAgentType
 from letta.constants import ADMIN_PREFIX, API_PREFIX
+from letta.data_sources.redis_client import NoopAsyncRedisClient, RedisError, get_redis_client
 from letta.errors import (
     AgentExportIdMappingError,
     AgentExportProcessingError,
@@ -166,6 +168,21 @@ def generate_openapi_schema(app: FastAPI):
 from letta.security.server_credentials import check_encryption_at_startup, resolve_server_password
 
 random_password = resolve_server_password()
+
+
+async def _say_whether_redis_answers():
+    """A line for the operator. The server starts in any case, and uses Redis as soon as it answers."""
+    redis_client = await get_redis_client()
+    if isinstance(redis_client, NoopAsyncRedisClient):
+        return
+    try:
+        answers = await asyncio.wait_for(redis_client.ping(), timeout=5)
+    except Exception:
+        answers = False
+    if answers:
+        logger.info("Redis answers")
+    else:
+        logger.error("Redis is configured and doesn't answer: until it does, a message gets a 503")
 
 
 @asynccontextmanager
@@ -371,6 +388,8 @@ async def lifespan(app_: FastAPI):
         )
     except Exception as e:
         logger.warning(f"[Worker {worker_id}] stored-secret scan could not be scheduled: {type(e).__name__}")
+
+    await _say_whether_redis_answers()
 
     set_readiness_state(reason="ready", source="lifespan_startup_complete")
     logger.info(f"[Worker {worker_id}] Lifespan startup completed")
@@ -930,6 +949,13 @@ def create_application() -> "FastAPI":
         return JSONResponse(status_code=409, content={"detail": str(exc), "error_code": "NO_ACTIVE_RUNS_TO_CANCEL"})
 
     app.add_exception_handler(NoActiveRunsToCancelError, _nothing_to_stop_handler)
+
+    async def _redis_is_away_handler(request: Request, exc: Exception):
+        logger.error(f"Redis doesn't answer ({type(exc).__name__})")
+        return JSONResponse(status_code=503, content={"detail": "The server can't reach its Redis. Try again later.", "error_code": "REDIS_AWAY"})
+
+    if RedisError is not None:
+        app.add_exception_handler(RedisError, _redis_is_away_handler)
 
     # 415 Unsupported Media Type errors
     app.add_exception_handler(LettaUnsupportedFileUploadError, _error_handler_415)

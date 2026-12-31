@@ -43,11 +43,13 @@ from letta.errors import (
     LLMRequestStoppedError,
     LLMServerError,
     SystemPromptTokenExceededError,
+    in_our_own_words,
 )
 from letta.helpers import ToolRulesSolver
 from letta.helpers.datetime_helpers import get_utc_time, get_utc_timestamp_ns
 from letta.helpers.step_ceiling import clamp_max_steps
 from letta.helpers.tool_execution_helper import enable_strict_mode
+from letta.llm_api.cut_off import AN_ERROR
 from letta.llm_api.kept_thinking import carries_thinking, what_must_stay
 from letta.llm_api.llm_client import LLMClient
 from letta.llm_api.tool_call_arguments import UNREADABLE_ARGUMENTS, UNREADABLE_RESULT, read_tool_call_arguments
@@ -1911,7 +1913,12 @@ class LettaAgentV3(LettaAgentV2):
                 # From here on there are only calls that the model finished and that can
                 # be read. Everything below sees the same object: the checks, a person,
                 # the caller, the tool and the conversation.
-                sorted_calls = sort_the_calls(tool_calls, why_this_answer_was_cut_off(llm_adapter), self._all_tools())
+                the_cut = why_this_answer_was_cut_off(llm_adapter)
+                if the_cut == AN_ERROR and not tool_calls:
+                    # a text that broke off is no answer: the run fails, and nothing of it is stored
+                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.llm_api_error.value)
+                    raise in_our_own_words(LLMServerError("The model server broke off its answer."))
+                sorted_calls = sort_the_calls(tool_calls, the_cut, self._all_tools())
                 await log_the_refused_calls(self, sorted_calls, self._all_tools(), step_id, run_id)
                 tool_calls = sorted_calls.good
                 self._the_unreadable_pair = None  # the model has seen it

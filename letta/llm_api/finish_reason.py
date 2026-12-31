@@ -43,6 +43,9 @@ _PROVIDER_WORDS = {
     "stop": "stop",
     "end_turn": "stop",
     "stop_sequence": "stop",
+    "eos": "stop",  # Together
+    "eos_token": "stop",  # Hugging Face's TGI
+    "complete": "stop",  # Cohere
     # an answer that ended in a call. ONE word for it, everywhere:
     # "tool_calls". Anthropic's "tool_use" and the OpenAI shape's older
     # "function_call" both become it.

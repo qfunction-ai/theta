@@ -127,7 +127,6 @@ def _the_otid_run_key(
     return f"{OTID_RUN_PREFIX}{scope}|{otid}"
 
 
-
 class AsyncRedisClient:
     """Async Redis client with connection pooling and error handling"""
 
@@ -205,8 +204,8 @@ class AsyncRedisClient:
             client = await self.get_client()
             await client.ping()
             return True
-        except RedisError:
-            logger.exception("Redis ping failed")
+        except RedisError as e:
+            logger.warning(f"Redis ping failed ({type(e).__name__})")
             return False
 
     async def wait_for_ready(self, timeout: int = 30, interval: float = 0.5):
@@ -915,22 +914,23 @@ class NoopAsyncRedisClient(AsyncRedisClient):
 
 
 async def get_redis_client() -> AsyncRedisClient:
+    """The client of the Redis that is configured, or a stand-in if none is.
+
+    A Redis that is configured and away gets no stand-in, not even at the start: the locks of the
+    conversations would be in two places when it comes back. What needs it fails until then.
+    """
     global _client_instance
     if _client_instance is None:
-        try:
-            # If Redis settings are not configured, use noop client
-            if settings.redis_host is None or settings.redis_port is None:
-                logger.info("Redis not configured, using noop client")
-                _client_instance = NoopAsyncRedisClient()
-            else:
-                _client_instance = AsyncRedisClient(
-                    host=settings.redis_host,
-                    port=settings.redis_port,
-                    password=getattr(settings, "redis_password", None),
-                )
-                await _client_instance.wait_for_ready(timeout=5)
-                logger.info("Redis client initialized")
-        except Exception as e:
-            logger.warning(f"Failed to initialize Redis: {e}")
+        if settings.redis_host is None or settings.redis_port is None:
+            logger.info("Redis not configured, using noop client")
             _client_instance = NoopAsyncRedisClient()
+        elif ConnectionPool is None:
+            logger.error("Redis is configured, but the extra `redis` isn't installed: the server works without it")
+            _client_instance = NoopAsyncRedisClient()
+        else:
+            _client_instance = AsyncRedisClient(
+                host=settings.redis_host,
+                port=settings.redis_port,
+                password=getattr(settings, "redis_password", None),
+            )
     return _client_instance

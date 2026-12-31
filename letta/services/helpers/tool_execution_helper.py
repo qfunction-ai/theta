@@ -1,3 +1,4 @@
+import json
 import os
 import platform
 import re
@@ -358,10 +359,18 @@ class _OwnPartsOnly(JsonSchemaParser):
         raise ValueError("The schema of the arguments can only refer to its own parts, for example with #/$defs/name.")
 
 
+# the class that checks a call's arguments has this name in the sandbox, whatever title the schema has
+THE_CLASS_OF_THE_ARGUMENTS = "ThetaToolArguments"
+
+
 def add_imports_and_pydantic_schemas_for_args(args_json_schema: dict) -> str:
+    for a_place in ("$defs", "definitions"):
+        if THE_CLASS_OF_THE_ARGUMENTS in (args_json_schema.get(a_place) or {}):
+            raise ValueError(f"The schema of the arguments can't have a part named {THE_CLASS_OF_THE_ARGUMENTS}.")
     data_model_types = get_data_model_types(DataModelType.PydanticV2BaseModel, target_python_version=PythonVersion.PY_311)
     parser = _OwnPartsOnly(
-        str(args_json_schema),
+        json.dumps(args_json_schema),
+        class_name=THE_CLASS_OF_THE_ARGUMENTS,
         data_model_type=data_model_types.data_model,
         data_model_root_type=data_model_types.root_model,
         data_model_field_type=data_model_types.field_model,

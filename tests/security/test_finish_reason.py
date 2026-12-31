@@ -14,6 +14,8 @@ names the line it protects, and taking that line out makes it fail.
 
 import asyncio
 
+import pytest
+
 from letta.llm_api.finish_reason import is_early_stop, translate_finish_reason
 
 
@@ -468,3 +470,53 @@ class TestTheEndpoint:
         the_finish_reason, the_error_message = _the_finish_reason(the_reason.stop_reason)
         assert the_error_message is not None
         assert the_finish_reason == "error"
+
+
+class TestTheAnswerWithAnotherForm:
+    """An answer with another shape gets our own sentence.
+
+    The line it protects: openai_client.py's
+    `except ValidationError as e:` around the `ChatCompletionResponse`."""
+
+    def _convert(self, the_answer):
+        from letta.llm_api.openai_client import OpenAIClient
+        from letta.schemas.llm_config import LLMConfig
+
+        client = OpenAIClient()
+        config = LLMConfig(
+            model="gemma-4-12b",
+            model_endpoint_type="vllm",
+            model_endpoint="http://localhost:8000",
+            context_window=8192,
+        )
+        return client.convert_response_to_chat_completion(the_answer, [], config)
+
+    def test_the_sentence_is_ours(self):
+        from letta.errors import LLMServerError
+
+        the_answer = {
+            "id": "chatcmpl-1",
+            "choices": "not a list of choices",
+            "created": 0,
+            "model": "gemma-4-12b",
+        }
+        with pytest.raises(LLMServerError) as the_error:
+            asyncio.run(self._convert(the_answer))
+        assert "The model server's answer had another form." in str(the_error.value)
+        assert the_error.value.the_text_is_our_own is True
+
+    def test_the_model_servers_words_do_not_reach_the_caller(self):
+        """Pydantic's own text repeats what the model server wrote, so it
+        does not reach the caller."""
+        from letta.errors import LLMServerError
+
+        the_answer = {
+            "id": "chatcmpl-1",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "the secret of the server"}, "finish_reason": 12}],
+            "created": 0,
+            "model": "gemma-4-12b",
+        }
+        with pytest.raises(LLMServerError) as the_error:
+            asyncio.run(self._convert(the_answer))
+        assert "the secret of the server" not in str(the_error.value)
+        assert "input_value" not in str(the_error.value)

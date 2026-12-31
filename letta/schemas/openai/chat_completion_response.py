@@ -288,6 +288,10 @@ def _the_tree_status(exc: Exception) -> Optional[int]:
         return 502
     if isinstance(exc, DatabaseTimeoutError):
         return 503
+    from letta.data_sources.redis_client import RedisError
+
+    if RedisError is not None and isinstance(exc, RedisError):
+        return 503
     return None
 
 

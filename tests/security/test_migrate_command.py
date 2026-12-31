@@ -126,9 +126,9 @@ def test_an_empty_database(empty, migrate):
 
 
 def test_the_keeping_period_comes_from_the_setting(empty, migrate):
-    migrate(LETTA_SECURITY_EVENT_RETENTION_DAYS="180")
+    migrate(LETTA_TELEMETRY_SECURITY_EVENT_RETENTION_DAYS="180")
     assert Database(_uri(empty)).owner("SELECT keep_days FROM audit.settings") == [(180,)]
-    assert "90" in migrate(1, LETTA_SECURITY_EVENT_RETENTION_DAYS="30").text
+    assert "90" in migrate(1, LETTA_TELEMETRY_SECURITY_EVENT_RETENTION_DAYS="30").text
 
 
 def test_another_key(empty, migrate, folder):
@@ -138,7 +138,8 @@ def test_another_key(empty, migrate, folder):
     (folder / "encryption_key").write_text("d" * 64)
     (folder / "database_server").write_text("9" * 64)
     text = migrate(2).text
-    assert "docker compose run --rm theta-migrate theta secrets reencrypt" in text and "d" * 64 not in text
+    assert "Put the old key back" in text and "theta deployment key-reset --discard-secrets" in text and "d" * 64 not in text
+    assert "reencrypt" not in text, "that changes nothing here"
     assert _everything(db) == before
     assert _password_is(db, db.server, SERVER_PASSWORD), "nothing is changed before the key is right"
 
@@ -271,7 +272,7 @@ def test_an_address_that_takes_the_connection_and_says_nothing(folder, tmp_path)
         assert ran.seconds < 25
 
 
-@pytest.mark.parametrize("name", ["THETA_MIGRATE_WAIT", "LETTA_SECURITY_EVENT_RETENTION_DAYS"])
+@pytest.mark.parametrize("name", ["THETA_MIGRATE_WAIT", "LETTA_TELEMETRY_SECURITY_EVENT_RETENTION_DAYS"])
 def test_a_setting_that_is_not_a_number(empty, migrate, name):
     assert name in migrate(1, **{name: "soon"}).text
 

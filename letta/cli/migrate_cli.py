@@ -31,6 +31,7 @@ THE_LOCK_WAIT = 1800  # how long it waits for the lock of another program
 THE_PAUSE = 1  # how long it pauses between two tries for the lock
 THE_LOCK = 20241207  # the lock: one number, so that two of them do not run at the same time
 THE_REPAIR = "docker compose run --rm theta-migrate theta secrets reencrypt --apply --yes"
+THE_LAST_RESORT = "docker compose run --rm theta-migrate theta deployment key-reset --discard-secrets --yes"
 
 # the folder of the program: the settings of alembic are relative to it
 ROOT = Path(__file__).resolve().parents[2]
@@ -272,7 +273,11 @@ def check_the_encryption_key(key):
     if done.returncode == 0:
         return
     lines = [line for line in (done.stdout + done.stderr).splitlines() if line.strip()]
-    if done.returncode in (2, 3):
+    if done.returncode == 2:
+        lines.append(
+            f"Put the old key back. If it is lost, this removes the stored secrets, and they have to be entered again: {THE_LAST_RESORT}"
+        )
+    if done.returncode == 3:
         lines.append(f"The repair: {THE_REPAIR}")
     stop(done.returncode, *lines)
 
@@ -313,9 +318,11 @@ def migrate() -> None:
     starts. The exit code says what a person has to do: 0 the server may
     start, 1 it may not, 2 the encryption key is another one, 3 secrets
     need a decision."""
+    from letta.settings import telemetry_settings
+
     words = read_the_secrets()
     seconds = a_number("THETA_MIGRATE_WAIT", THE_WAIT)
-    days = a_number("LETTA_SECURITY_EVENT_RETENTION_DAYS", 365)
+    days = telemetry_settings.security_event_retention_days
     parts = where_the_database_is(words["LETTA_PG_PASSWORD_FILE"])
     say("The secrets are read.")
 

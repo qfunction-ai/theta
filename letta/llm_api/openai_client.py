@@ -13,6 +13,7 @@ from openai.types.chat.chat_completion import ChatCompletion
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
 from openai.types.responses import ResponseTextConfigParam
 from openai.types.responses.response_stream_event import ResponseStreamEvent
+from pydantic import ValidationError
 
 from letta.constants import REQUEST_HEARTBEAT_PARAM
 from letta.errors import (
@@ -1135,7 +1136,13 @@ class OpenAIClient(LLMClientBase):
 
         # OpenAI's response structure directly maps to ChatCompletionResponse
         # We just need to instantiate the Pydantic model for validation and type safety.
-        chat_completion_response = ChatCompletionResponse(**response_data)
+        try:
+            chat_completion_response = ChatCompletionResponse(**response_data)
+        except ValidationError:
+            # pydantic's text repeats what the model server wrote: it goes nowhere
+            raise in_our_own_words(
+                LLMServerError(message="The model server's answer had another form.", code=ErrorCode.INTERNAL_SERVER_ERROR)
+            ) from None
 
         # Prompt-based tool calling: if the model doesn't support native tool
         # calling, parse the text content as a tool call JSON.

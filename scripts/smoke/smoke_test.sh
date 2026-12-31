@@ -2377,15 +2377,10 @@ fi
 # checks iterate over ALL of them.
 
 # ---------------------------------------------------------------- check 24
-# check 24 (X-1, v0.16.40 extras review): Redis must ACTUALLY initialize.
-# The server always gets LETTA_REDIS_HOST (external host or
-# internal redis-server + localhost), so every run exercises this path.
-# The failure class this catches: the redis EXTRA missing from the image —
-# redis_client.py wraps the import in try/except ImportError and silently
-# falls back to NoopAsyncRedisClient. The server starts, chat works, and
-# the busy locks + Redis SSE paths are quietly dead. Silent fallback is
-# exactly what a trim introduces; this check makes it loud.
-echo "== check 24: Redis client initialized (no silent Noop fallback) =="
+# check 24: the server says at its start that its Redis answers. Without the
+# redis extra in the image, or without a Redis, it would work with a stand-in:
+# the locks of the conversations would hold in one process only.
+echo "== check 24: the server's Redis answers (no stand-in) =="
 CTR24="$(compose ps -q theta-server 2>/dev/null | head -1)"
 if [ -n "${CTR24}" ]; then
   R24_LOGS="$(docker logs "${CTR24}" 2>&1)"
@@ -2393,19 +2388,13 @@ if [ -n "${CTR24}" ]; then
   # grep -q's early exit SIGPIPEs the echo mid-write and pipefail flips a
   # MATCH into a pipeline failure (observed: check found the line and
   # reported "neither line found"). Herestring = no pipe = no EPIPE.
-  if grep -q "Redis client initialized" <<< "${R24_LOGS}"; then
-    if grep -q "Failed to initialize Redis" <<< "${R24_LOGS}"; then
-      bad "24. Redis init (BOTH success and failure lines in logs — initialization is flapping)"
-    else
-      ok "24. Redis client initialized (no silent Noop fallback)"
-    fi
-  elif grep -q "Failed to initialize Redis" <<< "${R24_LOGS}"; then
-    bad "24. Redis init FAILED (silent Noop fallback active — busy locks and Redis SSE dead; is the redis extra in the image?)"
+  if grep -q "Redis answers" <<< "${R24_LOGS}"; then
+    ok "24. the server's Redis answers (no stand-in)"
   else
-    bad "24. Redis init (neither success nor failure line found in logs — the init path never ran)"
+    bad "24. Redis (the server never said that its Redis answers; is the redis extra in the image?)"
   fi
 else
-  bad "24. Redis init (smoke container not running)"
+  bad "24. Redis (smoke container not running)"
 fi
 
 # ---------------------------------------------------------------- check 25

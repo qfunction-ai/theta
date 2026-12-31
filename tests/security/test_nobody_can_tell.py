@@ -11,8 +11,12 @@ from tests.security.test_canary_order import _make_v3_agent
 
 
 # what comes if the database doesn't answer: from the pool, from asyncpg itself, and from our own code around it
-@pytest.mark.parametrize("error", [PoolTimeout("no connection is free"), RuntimeError("generator didn't stop"), LettaServiceUnavailableError("away")])
-@pytest.mark.parametrize("failures, status, expected", [(1, RunStatus.cancelled, True), (1, RunStatus.running, False), (2, None, "an error")])
+@pytest.mark.parametrize(
+    "error", [PoolTimeout("no connection is free"), RuntimeError("generator didn't stop"), LettaServiceUnavailableError("away")]
+)
+@pytest.mark.parametrize(
+    "failures, status, expected", [(1, RunStatus.cancelled, True), (1, RunStatus.running, False), (2, None, "an error")]
+)
 async def test_a_run_goes_on_only_if_it_is_known_not_to_be_stopped(monkeypatch, failures, status, expected, error):
     from letta.agents import letta_agent_v2
     from letta.security import principal_resume
@@ -56,7 +60,9 @@ async def test_a_run_goes_on_only_if_it_is_known_not_to_be_stopped(monkeypatch, 
 def test_a_failed_migration_names_the_reason_and_no_row(said):
     from letta.cli.migrate_cli import the_reason
 
-    text = the_reason(f"Traceback (most recent call last):\n  File x\n{said}\n[SQL: ALTER TABLE t ADD CONSTRAINT c]\n(Background on this error)\n")
+    text = the_reason(
+        f"Traceback (most recent call last):\n  File x\n{said}\n[SQL: ALTER TABLE t ADD CONSTRAINT c]\n(Background on this error)\n"
+    )
     assert "a stored secret" not in text and text
     assert "check constraint" in text or "cut off" in said or "22P02" in text
 

@@ -92,6 +92,7 @@ services:
       LETTA_PG_AUDIT_PASSWORD_FILE: /secrets/database_audit
       LETTA_ENCRYPTION_KEY_FILE: /secrets/encryption_key
       LETTA_DIR: /tmp/letta
+      LETTA_TELEMETRY_SECURITY_EVENT_RETENTION_DAYS: ${LETTA_TELEMETRY_SECURITY_EVENT_RETENTION_DAYS:-365}
     volumes: ["theta-secrets-migrate:/secrets:ro"]
     networks: [theta-data]
     depends_on: {theta-setup: {condition: service_completed_successfully}, theta-db: {condition: service_healthy}}

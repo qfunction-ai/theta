@@ -33,10 +33,10 @@ class Place:
         for name in ("keys", *WHO_GETS_WHAT):
             (folder / name).mkdir()
 
-    def start(self, only_chown=False, **more):
+    def start(self, *words, only_chown=False, **more):
         uids = {name: uid if ROOT else os.getuid() for name, uid in UIDS.items()}
         env = {"PATH": os.environ["PATH"], "THETA_SETUP_FOLDER": str(self.folder), "THETA_UIDS": json.dumps(uids), **more}
-        command = [sys.executable, "-I", str(PROGRAM)]
+        command = [sys.executable, "-I", str(PROGRAM), *words]
         if only_chown:
             command = ["setpriv", "--bounding-set", "-all,+chown", "--inh-caps", "-all", "--no-new-privs", *command]
         done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
@@ -88,10 +88,10 @@ def test_who_can_read_what(place):
 def test_a_second_start_changes_nothing(place, only_chown):
     if only_chown and not (ROOT and Path("/usr/bin/setpriv").exists()):
         pytest.skip("needs root and setpriv")
-    assert place.start(only_chown).returncode == 0
+    assert place.start(only_chown=only_chown).returncode == 0
     before = {p: (p.read_text(), p.stat().st_mtime_ns, p.stat().st_ino) for p in place.folder.glob("*/*")}
     for _ in range(3):
-        assert place.start(only_chown).returncode == 0
+        assert place.start(only_chown=only_chown).returncode == 0
     assert {p: (p.read_text(), p.stat().st_mtime_ns, p.stat().st_ino) for p in place.folder.glob("*/*")} == before
 
 
@@ -109,7 +109,7 @@ def test_after_a_restore_the_originals_count(place, tmp_path, only_chown):
         path = other.folder / "keys" / name
         path.unlink()
         path.write_text(text)
-    assert other.start(only_chown).returncode == 0
+    assert other.start(only_chown=only_chown).returncode == 0
     assert other.originals() == saved
     assert all(text == saved[name] for (_, name), text in other.all().items())
 
@@ -311,3 +311,43 @@ def test_several_at_once(place):
         assert [done.returncode for done in pool.map(lambda _: place.start(), range(6))] == [0] * 6
     originals = place.originals()
     assert all(text == originals[name] for (_, name), text in place.all().items() if name in originals)
+
+
+def test_a_new_password_for_the_operator_changes_nothing_else(place):
+    place.start()
+    before = place.all()
+    assert place.start("new-password", only_chown=ROOT and Path("/usr/bin/setpriv").exists()).returncode == 0
+    after = place.all()
+    assert {key for key in before if before[key] != after[key]} == {("keys", "admin"), ("server", "admin")}
+    assert after["keys", "admin"] == after["server", "admin"] and re.fullmatch(r"[0-9a-f]{64}", after["keys", "admin"])
+    assert place.start().returncode == 0 and place.all() == after, "the next start keeps it"
+
+
+def test_lost_originals_come_back_from_the_copies(place):
+    place.start()
+    before = place.all()
+    for path in (place.folder / "keys").iterdir():
+        path.unlink()
+    assert place.start().returncode != 0, "never by itself"
+    assert place.start("originals-from-copies").returncode == 0
+    assert place.all() == before
+
+
+def test_copies_that_differ_give_no_original(place):
+    place.start()
+    (place.folder / "keys" / "encryption_key").unlink()
+    copy = place.folder / "migrate" / "encryption_key"
+    copy.chmod(0o600)
+    copy.write_text("a" * 64)
+    done = place.start("originals-from-copies")
+    assert done.returncode != 0 and "are not the same" in done.stderr and ("keys", "encryption_key") not in place.all()
+
+
+def test_nothing_comes_back_where_nothing_was(place):
+    done = place.start("originals-from-copies")
+    assert done.returncode != 0 and "neither originals nor copies" in done.stderr and not place.all()
+
+
+def test_another_word_is_refused(place):
+    done = place.start("new-pasword")
+    assert done.returncode != 0 and "one at a time" in done.stderr and not place.all()

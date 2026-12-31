@@ -119,6 +119,11 @@ def test_everybody_gets_the_same_object():
         ("abort", {}, AN_ERROR),
         ("content_filter", {}, AN_ERROR),
         ("a word of tomorrow", {}, AN_ERROR),
+        # every way to stop that is not a normal end ends the run as failed
+        ("error", {}, AN_ERROR),
+        ("repetition", {}, AN_ERROR),
+        ("ERROR", {}, AN_ERROR),
+        ("REPETITION", {}, AN_ERROR),
         # the model server closed the arguments itself: only the count shows it
         ("tool_calls", {"completion_tokens": 300, "max_tokens": 300}, THE_LIMIT),
         ("tool_calls", {"completion_tokens": 299, "max_tokens": 300}, None),
@@ -131,6 +136,21 @@ def test_everybody_gets_the_same_object():
 )
 def test_when_an_answer_was_cut_off(a_reason, some_more, the_end):
     assert why_the_answer_was_cut_off(a_reason, **some_more) == the_end
+
+
+def test_a_whole_answer_without_a_reason_is_whole():
+    """A server that sends a whole answer without saying why still counts as
+    complete: some small servers do that."""
+    assert why_the_answer_was_cut_off(None, completion_tokens=100, max_tokens=200) is None
+    assert why_the_answer_was_cut_off("", completion_tokens=100, max_tokens=200) is None
+
+
+def test_only_a_stop_or_a_call_is_a_normal_end():
+    """The words that end the answer normally, and the words that do not."""
+    for a_reason in ("stop", "tool_calls", "function_call", "tool_use", "end_turn", "STOP", "eos", "eos_token", "COMPLETE"):
+        assert why_the_answer_was_cut_off(a_reason) is None, a_reason
+    for a_reason in ("abort", "error", "content_filter", "repetition", "refusal", "a word of tomorrow"):
+        assert why_the_answer_was_cut_off(a_reason) == AN_ERROR, a_reason
 
 
 @pytest.mark.parametrize(

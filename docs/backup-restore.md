@@ -39,7 +39,7 @@ scripts/theta-backup.sh create --project deploy \
   --keys-to /backups/theta-keys --keys-recipient age1…
 ```
 
-`--project` is the name in the first column of `docker compose ls`. Theta keeps running. Each backup gets a new folder and a new file with the time in their names, and older ones stay. If a step fails, nothing of the new one is left, and the script ends with an error.
+`--project` is the name in the first column of `docker compose ls`: the name of the folder that the Compose file is in, if you gave no other. Theta keeps running. Each backup gets a new folder and a new file with the time in their names, and older ones stay. If a step fails, nothing of the new one is left, and the script ends with an error.
 
 For one every night, put it into the crontab of an account that may use Docker:
 
@@ -99,7 +99,7 @@ With the stack stopped, so that nothing writes while the archives are made:
 ```bash
 docker compose -f deploy/compose.yaml -f deploy/compose.override.yaml stop
 # the keys: one archive, on its own
-docker run --rm --user 0:0 --entrypoint sh -v <keys-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/keys.tgz -C /v ."
+docker run --rm --user 0:0 --entrypoint sh -v <keys-volume>:/v:ro -v "$PWD":/b <image> -c "umask 077; tar czf /b/keys.tgz -C /v ."
 # the database, with the stack still stopped
 docker run --rm --user 0:0 --entrypoint sh -v <database-volume>:/v:ro -v "$PWD":/b <image> -c "tar czf /b/database.tgz -C /v ."
 # the state of the server, with the file RESTORED in the archive: a server
@@ -172,7 +172,7 @@ own records before you confirm. Also look at the organization: if you took one a
    the same database put back a second time is noticed, too.
 3. **You say so**, on a running server: `docker exec <container> theta deployment mark-restored`
 
-**Make the file yourself, before the first start,** if you restore a backup from before 0.16.46, a snapshot of a machine, or a
+**Make the file yourself, before the first start,** if you restore a backup from before 0.16.46, a snapshot of a machine or of
 volumes, or a copied volume:
 
 ```bash

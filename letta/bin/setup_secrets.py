@@ -5,6 +5,10 @@ without a network. The folder `keys` holds one original of each secret,
 which only root can read and which belongs into a backup; each service
 gets the copies that it needs. A secret is never replaced: a new
 password for an old database would lock everybody out.
+
+Two words change that, for a person who runs it by hand:
+    new-password            the operator gets another password for the server
+    originals-from-copies   the folder `keys` was lost, and the copies of the services still have everything
 """
 
 import fcntl
@@ -145,11 +149,29 @@ def missing_ones(listing, added):
     return missing
 
 
-def main():
+def bring_the_originals_back(folder, listing):
+    """Only what is missing, and only if all copies of it say the same."""
+    for name in SECRETS:
+        copies = {read_file(files[name]) for files in (listing[who] for who in WHO_GETS_WHAT) if name in files}
+        if name in listing["keys"] or not copies:
+            continue
+        if len(copies) > 1 or not THE_SHAPE.fullmatch(next(iter(copies))):
+            refuse(f"the copies of {name} are not the same, or broken. Take the original from the backup.")
+        write_file(folder / "keys" / name, copies.pop(), ORIGINAL_MODE, None)
+        listing["keys"][name] = folder / "keys" / name
+
+
+def main(words=()):
+    if len(words) > 1 or not set(words) <= {"new-password", "originals-from-copies"}:
+        refuse("the only words that it knows are new-password and originals-from-copies, one at a time.")
     numbers = uids()
     added = new_secrets()
     folder, listing = folders()
     keys = folder / "keys"
+    if "originals-from-copies" in words:
+        if not any(listing[who] for who in ("keys", *WHO_GETS_WHAT)):
+            refuse("there are neither originals nor copies here. For a new installation, start it without this word.")
+        bring_the_originals_back(folder, listing)
 
     # the originals: made if they may be, and root's and only root's
     for name, path in listing["keys"].items():
@@ -161,6 +183,9 @@ def main():
     for name in missing:
         write_file(keys / name, secrets.token_hex(32), ORIGINAL_MODE, None)
     (keys / BEGUN).unlink(missing_ok=True)
+    if "new-password" in words:
+        write_file(keys / "admin", secrets.token_hex(32), ORIGINAL_MODE, None)
+        print("theta-setup: the server has a new password. Start theta-server again, so that it reads it.", flush=True)
     os.chmod(keys, ORIGINALS_MODE)
     give_the_group(keys, 0)
     for name in SECRETS:
@@ -187,4 +212,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

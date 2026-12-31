@@ -13,12 +13,13 @@ It was, if one of these is true:
 
 from typing import Any, Optional
 
-from letta.llm_api.finish_reason import EARLY_STOP_REASONS, translate_finish_reason
+from letta.llm_api.finish_reason import translate_finish_reason
 
 THE_LIMIT = "max_tokens_exceeded"
 AN_ERROR = "llm_api_error"
 
-_COMPLETE = frozenset({"stop", "tool_calls"})
+# The ways an answer ends normally. Everything else ends the run as failed.
+_COMPLETE = frozenset({"stop", "tool_calls", "function_call"})
 
 
 def the_limit_of_a_request(request_data: Any) -> Optional[int]:
@@ -61,9 +62,10 @@ def why_the_answer_was_cut_off(
         return THE_LIMIT
     the_word = translate_finish_reason(finish_reason) if isinstance(finish_reason, str) else None
     if the_word is None:
+        # a whole answer without a reason is complete: some small servers send it that way
         return AN_ERROR if is_a_stream and not completion_tokens else None
     if the_word == "length":
         return THE_LIMIT
-    if the_word in EARLY_STOP_REASONS or the_word not in _COMPLETE:
+    if the_word not in _COMPLETE:
         return AN_ERROR
     return None

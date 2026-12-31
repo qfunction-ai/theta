@@ -28,6 +28,9 @@ conversation gets a normal answer.
 
 If the model stopped for another reason than the limit, for example
 `abort` or `content_filter`, the turn ends with `llm_api_error`.
+That holds for a text, too: until now, a text that the model server
+broke off counted as complete. The run is `failed` now, and the text
+isn't stored.
 
 This is the change to check before you upgrade: a model that used to
 have its cut-off call run with a repaired value will now have the turn
@@ -262,6 +265,7 @@ that nothing runs, and the chat went on waiting. Now each of the ways above ends
 - **A stop concerns its own chat only.** The cancel of an agent's own chat (`/v1/conversations/default/cancel` with `agent_id`) no longer
   stops the agent's other conversations.
 - If there is nothing to stop, the 409 has the `error_code` `NO_ACTIVE_RUNS_TO_CANCEL`.
+- **Older agent types** can still store an answer if the stop comes in the last moment. Use `letta_v1_agent`.
 
 ## A conversation is locked as long as its run
 
@@ -381,7 +385,7 @@ containers instead, each with only the rights and the passwords it needs. The RE
 
 - **What it needs:** Linux 6.2, and Docker 28 with Compose. Tools with network access need Linux 6.7. Docker Desktop works.
 - **You set no passwords.** The first start makes them and the encryption key, and each container gets only its own. The README says
-  how you read the server's password.
+  how you read the server's password. It also says how you change it, and how you get the keys back if their volume is lost.
 - **The database isn't reachable from outside,** and neither is Redis. Only the server has a port, 8283 on `127.0.0.1`, with the file
   `compose.override.yaml`. A product joins the network `theta-api` instead.
 - **Custom tools run in a container of their own,** without the passwords and without a way to the database. That container also
@@ -494,8 +498,9 @@ conversation is free. A no works as always.
 
 **The container never runs without authentication.** With `LETTA_SERVER_SECURE=false` or `SECURE=false` it now ends with an
 error, whatever address it uses. Until now it started if `HOST` was `127.0.0.1`. But the address inside a container doesn't
-say who can reach it. Remove the setting and set `LETTA_SERVER_PASSWORD`. A server that you start from source still accepts
-the setting on `127.0.0.1`.
+say who can reach it. Remove the setting. With `deploy/compose.yaml` that's all, because the first start makes the password. If
+you start the image yourself, set `LETTA_SERVER_PASSWORD`. A server that you start from source still accepts the setting on
+`127.0.0.1`.
 
 **After a restore, app credentials wait for a person.** A backup brings old app credentials back, also those that somebody revoked
 after it was made. So after a restore every app gets a 403 with the code `credential_awaiting_confirmation`, until a person has

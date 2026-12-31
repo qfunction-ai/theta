@@ -809,7 +809,9 @@ class RunManager:
             create_tool_returns_for_denials,
         )
 
-        why = TOOL_CALL_DENIAL_ON_CANCEL + (" It had been allowed before, so it may have run in part or as a whole." if it_had_begun else "")
+        why = TOOL_CALL_DENIAL_ON_CANCEL + (
+            " It had been allowed before, so it may have run in part or as a whole." if it_had_begun else ""
+        )
         request = messages[-1]
         asked = list(request.tool_calls or [])
         # calls of the same answer that needed nobody's yes stand in the message before it, and they have no result either

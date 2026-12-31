@@ -485,7 +485,7 @@ def test_the_migration_runs_the_preflight_after_the_migration():
     assert alembic_idx[0] < preflight_idx[0]
     # the preflight's own exit code becomes the command's
     assert "stop(done.returncode, *lines)" in start
-    assert 'if done.returncode in (2, 3):' in start
+    assert "if done.returncode == 2:" in start and "if done.returncode == 3:" in start
     # the preflight is NOT exported into the environment
     assert "export LETTA_ENCRYPTION_KEY" not in start
 

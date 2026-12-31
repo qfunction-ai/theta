@@ -47965,7 +47965,7 @@
               }
             ],
             "title": "Json Schema",
-            "description": "The JSON schema of the function (auto-generated from source_code if not provided)"
+            "description": "The JSON schema of the function: its `name` is the tool's name, its `parameters` are the arguments. Made from source_code if it is left out."
           },
           "args_json_schema": {
             "anyOf": [
@@ -48510,7 +48510,7 @@
               }
             ],
             "title": "Json Schema",
-            "description": "The JSON schema of the function (auto-generated from source_code if not provided)"
+            "description": "The JSON schema of the function: its `name` is the tool's name, its `parameters` are the arguments. Made from source_code if it is left out."
           },
           "pip_requirements": {
             "anyOf": [
@@ -48748,7 +48748,7 @@
               }
             ],
             "title": "Json Schema",
-            "description": "The JSON schema of the function (auto-generated from source_code if not provided)"
+            "description": "The JSON schema of the function: its `name` is the tool's name, its `parameters` are the arguments. Made from source_code if it is left out."
           },
           "args_json_schema": {
             "anyOf": [

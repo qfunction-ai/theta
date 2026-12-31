@@ -178,7 +178,7 @@ The image holds Theta. The database and Redis have images of their own. Four vol
 docker compose -f deploy/compose.yaml -f deploy/compose.override.yaml up -d --wait
 ```
 
-In the folder `deploy` Docker takes the second file by itself, so `docker compose up -d --wait` does the same there.
+In the folder `deploy` Docker takes the second file by itself, so `docker compose up -d --wait` does the same there. Docker names the project after the folder. For a second installation on the same machine, give each one a name of its own, for example `docker compose -p my-theta up -d --wait`, and use it with every command. It also needs another port than 8283 in `compose.override.yaml`.
 
 The first container makes the passwords and the encryption key, and keeps them in the volume `theta-keys`. The server refuses to start without them, and says so.
 
@@ -200,7 +200,7 @@ The port 8283 is open on this machine only. To reach the server from other machi
 
 ## Who may do what
 
-**The server password** is for the operator. It is a single shared credential, and whoever has it controls the server: they can create app credentials for every organization. Give it only to people you would give the server itself, and never to a tool. Change it by restarting with a new `LETTA_SERVER_PASSWORD`. It works on the operator's routes: `/v1/admin`, sandbox settings, security events, traces, direct tool runs, and the API documentation. It is refused on the routes that apps use, unless you set `LETTA_ADMIN_DATA_PLANE=allow`.
+**The server password** is for the operator. It is a single shared credential, and whoever has it controls the server: they can create app credentials for every organization. Give it only to people you would give the server itself, and never to a tool. Change it by restarting with a new `LETTA_SERVER_PASSWORD`. The containers made it themselves, so there it's done in the folder `deploy` with `docker compose run --rm theta-setup python -I /app/letta/bin/setup_secrets.py new-password`, and then `docker compose restart theta-server`. It works on the operator's routes: `/v1/admin`, sandbox settings, security events, traces, direct tool runs, and the API documentation. It is refused on the routes that apps use, unless you set `LETTA_ADMIN_DATA_PLANE=allow`.
 
 **An app credential** (`llapp_…`) is for each application that uses the server. An app works in its own organization, or in others that the operator attaches. **Whoever has the credential, and can name a user, controls everything in that organization:** agents, conversations, custom tools, policies and approvals. They can also read the secrets of its agents. Keep it on your app's own server.
 
@@ -251,7 +251,7 @@ An app says who its user is with a signed statement, and the server checks the s
 
 ## Use an agent from an OpenAI client
 
-The server has an OpenAI-compatible endpoint at `/v1/openai` (chat completions and the model list). Each agent is a "model": its name there is the agent's id. Any client that can set a base URL and a header can use it, such as the OpenAI SDK or [aisuite](https://github.com/andrewyng/aisuite). It needs an app credential and an assertion, as described above; the server password isn't accepted.
+The server has an OpenAI-compatible endpoint at `/v1/openai` (chat completions and the model list). Each agent is a "model": its name there is the agent's id. Any client that can set a base URL and a header can use it, such as the OpenAI SDK or [aisuite](https://github.com/andrewyng/aisuite). It needs an app credential and an assertion, as described above; the server password isn't accepted. The list of models needs the assertion, too. **An app only sees the agents of its own organization,** so make the agent with the app's credential and not with the server's password.
 
 ```python
 import os
@@ -261,7 +261,7 @@ import jwt
 from openai import OpenAI
 
 client = OpenAI(
-    base_url="http://localhost:8383/v1/openai",
+    base_url="http://localhost:8383/v1/openai",  # the containers use port 8283
     # the app credential, starting with llapp_
     api_key=os.environ["APP_CREDENTIAL"],
     max_retries=0,  # a retry would repeat the turn, and what its tools did
@@ -287,7 +287,7 @@ print(answer.choices[0].message.content)
 - **Keep the credential and the private key on your app's own server,** never in a browser or a phone app, and use HTTPS for anything but `localhost`.
 - **The user has to exist** (`user-42` here), unless the app's identity settings create users on their first request (`"provisioning": "jit"`).
 - **The server keeps the conversation**, one per agent and user. Send only the new message: earlier messages in the request are ignored.
-- **Streaming** works with `stream=True`. With a vLLM server the answer arrives in one piece at the end of each step: the server doesn't pass on its words one by one yet.
+- **Streaming** works with `stream=True`. The answer comes in pieces while the model writes, also from vLLM. A short one still comes at once. The [notice of 0.16.46](plans/V016_46_CONSUMER_NOTICE.md) has the details.
 - **A tool that needs a person's approval can't run here**, because the endpoint has no way to answer it.
 - **With aisuite**, put `base_url`, `api_key`, `max_retries` and `timeout` in the `openai` provider's configuration, name the model `openai:<agent id>`, and pass the same `extra_headers` with each call.
 
@@ -299,7 +299,7 @@ The [consumer notice](plans/V016_45_CONSUMER_NOTICE.md) lists the parameters, th
 
 **Prompt.** The tools are described in the system prompt. The model must answer with one JSON object and nothing else; a code fence around it is allowed. A reply that mixes text and a call is treated as text, and nothing runs.
 
-**Auto** is the default for local models. With the first request the server sends one or two small test requests with one tool, and remembers the result until it restarts. A model that is unreliable with native calls can be set to one way, when you create the agent or later:
+**Auto** is the default for local models. With the first request the server sends one or two small test requests with one tool, and remembers the answer. After ten minutes it checks again, and goes on with the old answer meanwhile. A model that is unreliable with native calls can be set to one way, when you create the agent or later:
 
 ```python
 config = agent.llm_config.model_dump()
@@ -331,7 +331,11 @@ Use your server's port, and put the password in `LETTA_SERVER_PASSWORD` first. T
 
 **What a tool receives.** All variables of its agent and of the sandbox settings, not only the ones it needs. It does not receive the server's own variables. Give an agent only the secrets that all of its tools may see. The server puts no credential for its API into a tool, so a call to a protected route is refused.
 
-**Settings.** The defaults in the image are right for most uses. A tool is stopped after 180 seconds. To change that, send `{"config": {"block_fork": true, "timeout": 60}}` to `POST /v1/sandbox-config/` with the server password. If you change the paths, keep the default ones in the list, or no tool can start.
+**Files for an agent** come in through a folder. Make one with `POST /v1/folders/`, with the `embedding` model that it uses, upload the file with `POST /v1/folders/{folder_id}/upload`, and give the folder to the agent with `PATCH /v1/agents/{agent_id}/folders/attach/{folder_id}`.
+
+**A tool of your own** needs only its source code: `POST /v1/tools/` with `source_code`. The name of the function is the name of the tool, and its type hints and its docstring become the description for the model.
+
+**Settings.** The defaults in the image are right for most uses. A tool is stopped after 180 seconds. To change that, send `{"config": {"block_fork": true, "timeout": 60}}` to `POST /v1/sandbox-config/` with the server password. The paths can only be changed on a server without the container `theta-tools`. Keep the default ones in the list then, or no tool can start. With that container, a configuration that changes a path is refused.
 
 **Packages for tools.** Extra Python packages go into a volume that you mount as `/extra-packages` into the container `theta-tools`. Set `PYTHONPATH=/extra-packages` for `theta-server`, which doesn't need the volume itself. With Docker Desktop, a folder of your computer doesn't work here, because the sandbox can't allow tools to read it. Packages that a tool lists in its own requirements are not installed.
 
@@ -386,7 +390,7 @@ The rule format follows Microsoft's Agent Governance Toolkit and adds some featu
 | Size of the conversation | it is summarised at 90% of the context window. Older agent types stop at 70% instead | `token_budget_context_ratio` in the agent's `metadata`, below 0.7: the run stops there |
 | Time for one run | 900 seconds | `LETTA_RUN_WALL_CLOCK_SECONDS` |
 | One request to a local model | 600 seconds | `LETTA_LOCAL_LLM_REQUEST_TIMEOUT_SECONDS`, or a lower `llm_timeout_seconds` in a message |
-| Tools at the same time | 5 for each organization, 8 in all (with `deploy/compose.yaml`). Others wait for 30 seconds | `THETA_TOOLS_AT_ONCE_PER_ORGANIZATION` |
+| Tools at the same time | 5 for each organization, 8 in all (with `deploy/compose.yaml`), counted by each server process. Others wait for 30 seconds | `THETA_TOOLS_AT_ONCE_PER_ORGANIZATION` |
 | Reading one uploaded file | 300 seconds, 2048 MB | `LETTA_FILE_PARSER_SECONDS`, `LETTA_FILE_PARSER_MEMORY_MB` |
 | Steps for one run | 50 | `max_steps` in the request, up to `LETTA_MAX_STEPS_CEILING` |
 | The same tool call again and again | the fourth equal call among the last 8 is refused | `LETTA_DEFAULT_LOOP_DETECTION`, or a policy |
@@ -414,7 +418,8 @@ The secrets in the database (agent variables, provider keys, MCP tokens) are enc
 
 - **Where the key comes from:** `LETTA_ENCRYPTION_KEY`, or the file named by `LETTA_ENCRYPTION_KEY_FILE`. If both are set they must hold the same key. The containers make their own key on the first start, in the volume `theta-keys`, and never replace it.
 - **The key can't be changed** in this release. With a different key the server doesn't start. In the containers, `theta-migrate` says so and ends, and nothing after it starts. This check needs the value that `theta deployment preflight` writes; `theta-migrate` does that by itself.
-- **If you lose it,** you lose the stored secrets and nothing else. In the folder `deploy`, `docker compose run --rm theta-migrate theta deployment key-reset --discard-secrets --yes` removes them. Then start the containers, and enter the secrets again.
+- **If you lose a key of your own,** you lose the stored secrets and nothing else. `theta deployment key-reset --discard-secrets --yes`, started with the new key, removes them. Then enter the secrets again.
+- **If the containers lose the volume `theta-keys`,** nothing is lost yet: the services have copies. In the folder `deploy`, `docker compose run --rm theta-setup python -I /app/letta/bin/setup_secrets.py originals-from-copies` brings the originals back. If the volumes `theta-secrets-…` are gone as well, Theta can't open the database any more, and its stored secrets stay encrypted. Then you need the backup of the keys.
 - **Without a key:** `LETTA_ALLOW_PLAINTEXT_SECRETS`, set to `true`, stores secrets as plain text. It is refused on a database that is encrypted already.
 
 ### Turning on encryption on an existing install
@@ -433,7 +438,7 @@ The strongest parts:
 - **A kernel sandbox for custom tools.** They run as a separate user, without network access until an admin allows it. If the kernel can't enforce the sandbox, the tool is refused, unless you switch that off.
 - **Policies and approvals before a tool runs,** by tool name and by argument. If the policy can't be loaded, every tool is denied.
 - **Data stays data.** Tool results and files are marked as data for the model, and memory text can't pose as a part of the prompt.
-- **An identity for every app,** with a credential of its own that you can revoke, and signed statements that name the user.
+- **An identity for every app,** with a credential of its own that you can revoke, and signed statements that name the user. If a credential was stolen, revoke the app and not only the credential: only that ends its running turns at once.
 - **Limits for every run** on tokens, time and steps, checked between the steps.
 - **A release you can verify:** locked packages, a scanned and signed image, and an SBOM.
 
@@ -485,13 +490,14 @@ These are open in this release:
 - **People in one organization are not separated from each other.** On the native routes another user can read conversations, memory and the secrets of agents, answer an approval, change policies, and stop or delete runs. The OpenAI-compatible endpoint keeps a conversation for each user, but the agent's memory and search are shared there too.
 - **An app credential is powerful.** An app can add its own tool code and change the policies and approvals of its agents. No admin has to agree.
 - **Built-in tools and MCP connections are not sandboxed.** They use the server's process and network, and need no network grant. A remote MCP server can change its tools at any time.
-- **All custom tools share one system user, and the kernel of the server.** The sandbox is not a virtual machine. Each tool gets all secrets of its agent.
-- **The server can read everything:** the database, the encryption key and all secrets. The published image starts as root.
+- **All custom tools share the kernel of the server.** The sandbox is not a virtual machine. Tools that run at the same time have different system users, and a server without the container `theta-tools` uses one user for all. Each tool gets all secrets of its agent.
+- **A tool can find out whether a file exists in the folder of another agent,** and its size and time, if it guesses the agent's id and the file's name. It can't read the file or list the folder.
+- **The server can read everything:** the database, the encryption key and all secrets. In the containers it runs as a user without rights of its own; only `theta-setup` and `theta-tools` start as root, with one or two rights. `theta-setup` makes the secrets and ends. `theta-tools` has none of the database.
 - **Messages, memory and files are not encrypted by the server.** Only secrets are.
 - **There is no limit on requests, on runs at the same time, or on the size of a file upload.** Use a proxy that limits them.
 - **A signed assertion can be used again until it expires.** Use TLS, and keep the time short.
 - **Error texts can contain content.** Some log lines, the record of failed steps, and Sentry if you use it, can hold text from a model or a tool.
-- **Older agent types have fewer checks.** Their tool results are not searched for injected instructions, blocked calls can be visible in a stream, and answers to approvals are not recorded. Use the default type.
+- **Older agent types have fewer checks.** Their tool results are not searched for injected instructions, blocked calls can be visible in a stream, and answers to approvals are not recorded. A tool that needs an approval doesn't run there, also after a yes. A stop in the last moment can come after the answer was stored. `react_agent` and `workflow_agent` have no canary. Use the default type.
 - **Answers are not checked.** Treat the text of a model as untrusted before you show or run it. Small models can also repeat a password or a link that they read in a file, although the system prompt tells them not to. Keep secrets out of what an agent may read.
 - **A model can be fooled.** Text in a document or a tool result can change what an agent does. The warnings, the canary and the system prompt make this harder; they don't prevent it. What protects you is what the agent's tools can do. Some models also try another tool when a call is denied, so deny every tool that can do the same thing.
 - **The sandbox's filter for system calls** blocks a list of known calls and allows all others.

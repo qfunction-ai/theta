@@ -164,7 +164,7 @@ class ToolCreate(LettaBase):
     source_code: str = Field(..., description="The source code of the function.")
     source_type: str = Field("python", description="The source type of the function.")
     json_schema: Optional[Dict] = Field(
-        None, description="The JSON schema of the function (auto-generated from source_code if not provided)"
+        None, description="The JSON schema of the function: its `name` is the tool's name, its `parameters` are the arguments. Made from source_code if it is left out."
     )
     args_json_schema: Optional[Dict] = Field(None, description="The args JSON schema of the function.")
     return_char_limit: int = Field(
@@ -239,7 +239,7 @@ class ToolUpdate(LettaBase):
     source_code: Optional[str] = Field(None, description="The source code of the function.")
     source_type: Optional[str] = Field(None, description="The type of the source code.")
     json_schema: Optional[Dict] = Field(
-        None, description="The JSON schema of the function (auto-generated from source_code if not provided)"
+        None, description="The JSON schema of the function: its `name` is the tool's name, its `parameters` are the arguments. Made from source_code if it is left out."
     )
     args_json_schema: Optional[Dict] = Field(None, description="The args JSON schema of the function.")
     return_char_limit: Optional[int] = Field(
@@ -269,7 +269,7 @@ class ToolRunFromSource(LettaBase):
     source_type: Optional[str] = Field(None, description="The type of the source code.")
     args_json_schema: Optional[Dict] = Field(None, description="The args JSON schema of the function.")
     json_schema: Optional[Dict] = Field(
-        None, description="The JSON schema of the function (auto-generated from source_code if not provided)"
+        None, description="The JSON schema of the function: its `name` is the tool's name, its `parameters` are the arguments. Made from source_code if it is left out."
     )
     pip_requirements: list[PipRequirement] | None = Field(None, description="Optional list of pip packages required by this tool.")
     npm_requirements: list[NpmRequirement] | None = Field(None, description="Optional list of npm packages required by this tool.")

@@ -17,7 +17,13 @@ def _with(reference, **more):
 @pytest.mark.parametrize("name", ["$defs", "definitions"])
 def test_its_own_parts_work(name):
     code = add_imports_and_pydantic_schemas_for_args(_with({"$ref": f"#/{name}/Part"}, **{name: {"Part": A_PART}}))
-    assert "class Part" in code and "class Args" in code
+    assert "class Part" in code and "class ThetaToolArguments" in code
+
+
+@pytest.mark.parametrize("name", ["$defs", "definitions"])
+def test_a_part_cannot_take_the_name_of_the_whole(name):
+    with pytest.raises(ValueError, match="can't have a part named ThetaToolArguments"):
+        add_imports_and_pydantic_schemas_for_args(_with({"$ref": f"#/{name}/ThetaToolArguments"}, **{name: {"ThetaToolArguments": A_PART}}))
 
 
 @pytest.mark.parametrize(
