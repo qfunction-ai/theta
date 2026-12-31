@@ -4,7 +4,7 @@
 # (http://theta-server:8283). What differs comes from variables, or from a second file of yours beside this one (addresses, limits).
 
 x-ours: &ours
-  image: ${THETA_IMAGE:-ghcr.io/qfunction-ai/theta:0.16.45}
+  image: ${THETA_IMAGE:-ghcr.io/qfunction-ai/theta:0.16.46}
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]

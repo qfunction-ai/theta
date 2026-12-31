@@ -500,7 +500,7 @@ These are open in this release:
 - **In a container the server accepts any host name** and only logs unknown ones. A web page that misuses this still has no credential.
 - **Someone with the password of the database's owner can change the security events.** The server itself can only add them. In the containers, `theta-audit` also writes each event as a line to its output (`docker compose logs theta-audit`), so that your log system can keep a copy elsewhere, and reports an event that is missing or was changed.
 
-The [consumer notice](plans/V016_45_CONSUMER_NOTICE.md) has more details.
+The [consumer notice](plans/V016_46_CONSUMER_NOTICE.md) has more details.
 
 **Fixed earlier:** until 0.16.37 a tool could read the server's environment and `/data/config`, and could call the server's API without a password (fixed in 0.16.38). Image links could make the server fetch internal addresses (fixed in 0.16.40). Update older installations.
 
@@ -523,12 +523,12 @@ Images are published to `ghcr.io/qfunction-ai/theta` and signed with Sigstore. C
 
 ```
 cosign verify \
-  --certificate-identity "https://github.com/qfunction-ai/theta/.github/workflows/container-publish.yml@refs/tags/v0.16.45" \
+  --certificate-identity "https://github.com/qfunction-ai/theta/.github/workflows/container-publish.yml@refs/tags/v0.16.46" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  ghcr.io/qfunction-ai/theta:0.16.45
+  ghcr.io/qfunction-ai/theta:0.16.46
 ```
 
-Replace `v0.16.45` with the release tag you pulled (the image tag drops the leading `v`). A signature whose certificate identity does not match this workflow at that tag reference refuses to verify.
+Replace `v0.16.46` with the release tag you pulled (the image tag drops the leading `v`). A signature whose certificate identity does not match this workflow at that tag reference refuses to verify.
 
 **Checking the signature of an older image:** images up to 0.16.44 are at the old address and were signed under the old repository name. For those, use `letta-local` in place of `theta` in both the certificate identity and the image address.
 
