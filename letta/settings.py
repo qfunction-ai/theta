@@ -41,6 +41,12 @@ class ToolSettings(BaseSettings):
         validation_alias="THETA_TOOLS_SOCKET",
         description="The socket of the container theta-tools. If it's set, tools run only there, and uploaded documents are opened there.",
     )
+    tools_at_once_per_organization: int = Field(
+        default=5,
+        ge=1,
+        validation_alias="THETA_TOOLS_AT_ONCE_PER_ORGANIZATION",
+        description="How many of the places in theta-tools the tools of one organization can have at the same time, for each server process.",
+    )
 
     # Local Sandbox configurations
     tool_exec_dir: Optional[str] = None

@@ -742,3 +742,49 @@ def test_what_a_tool_changes_in_its_agent_comes_back(place, monkeypatch):
         return await a_sandbox(place, NOTHING).run()
 
     assert run(place, body).agent_state is changed
+
+
+# --- the places are for everybody ---------------------------------------------------------------------------------------------
+
+
+def test_slow_tools_of_one_organization_leave_room_for_the_others(place, monkeypatch):
+    monkeypatch.setattr(tool_settings, "tools_at_once_per_organization", 2)
+
+    async def body(stand_in):
+        async def slowly(reader):
+            await asyncio.sleep(1)
+            return an_answer(ENDED, 0, b"")
+
+        stand_in.answer = slowly
+
+        def one_for(organization):
+            sandbox = a_sandbox(place, "def waits():\n    return 1\n")
+            sandbox.user.organization_id = organization
+            return asyncio.create_task(sandbox.run())
+
+        greedy = [one_for("org-1") for _ in range(4)]
+        await asyncio.sleep(0.4)
+        assert stand_in.open == 2, "the other two have to wait"
+        other = one_for("org-2")
+        await asyncio.sleep(0.2)
+        assert stand_in.open == 3, "the tool of the other organization waits, too"
+        await asyncio.gather(*greedy, other)
+        assert len(stand_in.requests) == 5, "each one got its turn"
+
+    run(place, body)
+
+
+def test_who_waits_too_long_for_a_place_is_told_why():
+    from letta.services.tool_sandbox.runner_client import Shares, ToolsRunnerBusy
+
+    async def body():
+        shares = Shares()
+        async with shares.a_place_for("org-1", 1):
+            with pytest.raises(ToolsRunnerBusy, match="1 tools of this organization run already"):
+                async with shares.a_place_for("org-1", 1, patience=0.05):
+                    pass
+        async with shares.a_place_for("org-1", 1, patience=0.05):
+            pass
+        assert not shares._of, "nothing is kept of an organization that runs no tool"
+
+    asyncio.run(body())

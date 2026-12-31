@@ -22,7 +22,7 @@ from letta.services.helpers.tool_parser_helper import parse_stdout_best_effort
 from letta.services.tool_sandbox.base import AsyncToolSandboxBase
 from letta.services.tool_sandbox.landlock_sandbox import with_server_pythonpath
 from letta.services.tool_sandbox.output_limits import too_much_output
-from letta.services.tool_sandbox.runner_client import MOST_ANSWER, ToolsAnswer, ToolsRunner, ToolsRunnerError
+from letta.services.tool_sandbox.runner_client import MOST_ANSWER, SHARES, ToolsAnswer, ToolsRunner, ToolsRunnerError
 from letta.settings import file_persistence_settings, settings, tool_settings
 from letta.utils import get_friendly_error_msg, parse_stderr_error_msg
 
@@ -53,13 +53,14 @@ class AsyncToolSandboxRunner(AsyncToolSandboxBase):
         if self.agent_id:
             ensure_agent_dir(os.path.join(_all_agents(), self.agent_id))  # the tool looks for it, also before the first file
         try:
-            answer = await ToolsRunner(tool_settings.tools_socket).run(
-                self._request(config, env, with_server_pythonpath(script)),
-                seconds=config.timeout,
-                most_output=most_output,
-                most_errors=most_output,
-                most_files=min(file_persistence_settings.max_total_size_bytes, MOST_ANSWER) if self.agent_id else 0,
-            )
+            async with SHARES.a_place_for(self.user.organization_id, tool_settings.tools_at_once_per_organization):
+                answer = await ToolsRunner(tool_settings.tools_socket).run(
+                    self._request(config, env, with_server_pythonpath(script)),
+                    seconds=config.timeout,
+                    most_output=most_output,
+                    most_errors=most_output,
+                    most_files=min(file_persistence_settings.max_total_size_bytes, MOST_ANSWER) if self.agent_id else 0,
+                )
             if answer.how == "too much output":
                 raise RuntimeError(too_much_output(most_output))
         except (ToolsRunnerError, RuntimeError, ValueError) as error:
