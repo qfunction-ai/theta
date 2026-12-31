@@ -60,6 +60,36 @@ def test_a_packed_answer_counts_as_it_is_unpacked():
         client.get("http://a-model/v1")
 
 
+@pytest.mark.parametrize("factory", ["provider_async_anthropic_client", "provider_async_mistral_client"])
+def test_the_same_holds_for_the_clients_of_the_other_kind(factory):
+    """Some libraries bring httpx2. There a decoder gives out what it has unpacked in parts."""
+    import httpx2
+
+    packed = gzip.compress(b"x" * (50 << 20))
+
+    class Body(httpx2.AsyncByteStream):
+        def __init__(self, content):
+            self.content = content
+
+        async def __aiter__(self):
+            yield self.content
+
+    async def ask(content):
+        client = getattr(http_clients, factory)()
+        if not isinstance(client, httpx2.AsyncClient):
+            pytest.skip("this one isn't an httpx2 client here")
+        client._transport = httpx2.MockTransport(
+            lambda request: httpx2.Response(200, stream=Body(content), headers={"content-encoding": "gzip"})
+        )
+        client._mounts = {}
+        async with client:
+            return (await client.get("http://a-model/v1")).content
+
+    assert asyncio.run(ask(gzip.compress(b"abc" * 1000))) == b"abc" * 1000
+    with pytest.raises(http_clients.AnswerTooLargeError):
+        asyncio.run(ask(packed))
+
+
 def test_what_fits_comes_whole():
     packed = gzip.compress(b"abc" * 1000)
     transport, _ = _a_server([packed[:50], packed[50:]], **{"content-encoding": "gzip"})

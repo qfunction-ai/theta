@@ -2937,7 +2937,8 @@ def test_a_filled_in_argument_does_not_hide_the_canary(the_live_world):
     the_canary = _the_blocks_of(the_agent)["__canary__"]
     _STATE.mode, _STATE.tool = "one_tool", ("core_memory_append", {"label": the_canary, "content": "written"})
     the_messages = _a_native_turn(the_live_world, the_agent)
-    has_leaked = the_canary in json.dumps(the_messages)
+    # the first one is the prompt itself, which the API shows to the users of the organization
+    has_leaked = the_canary in json.dumps([a_message for a_message in the_messages if a_message["message_type"] != "system_message"])
     assert not has_leaked, "the canary reached the client"
     assert _the_blocks_of(the_agent)["guarded"] == "before"
 

@@ -30,19 +30,19 @@ class _Counted:
     def __init__(self, decoder):
         self._decoder, self._left = decoder, MOST_OF_AN_ANSWER
 
-    def _counted(self, data: bytes) -> bytes:
+    def _counted(self, data):
+        if not isinstance(data, bytes):  # httpx2 gives it out in parts
+            return map(self._counted, data)
         self._left -= len(data)
         if self._left < 0:
-            logger.warning(
-                "The answer of a model server is larger than %d MB. It was cut off, and the request failed.", MOST_OF_AN_ANSWER >> 20
-            )
+            logger.warning("The answer of a model server is too large. It was cut off, and the request failed.")
             raise AnswerTooLargeError()
         return data
 
-    def decode(self, data: bytes) -> bytes:
+    def decode(self, data: bytes):
         return self._counted(self._decoder.decode(data))
 
-    def flush(self) -> bytes:
+    def flush(self):
         return self._counted(self._decoder.flush())
 
 
