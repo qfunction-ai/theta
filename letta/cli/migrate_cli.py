@@ -219,6 +219,8 @@ def without_the_details(line):
         return line
     try:
         said = ast.literal_eval(line[start:].strip())
+        if str(said.get("C", "")).startswith("22"):  # a value that doesn't fit: the message quotes it
+            return f"{line[:start]}{said['C']}, a stored value doesn't fit"
         return line[:start] + ", ".join(str(said[key]) for key in ("C", "M", "t", "c", "n") if said.get(key))
     except (ValueError, SyntaxError):
         return line[:start].strip() or "The database refused it."

@@ -24,6 +24,10 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from openai.types.chat.chat_completion_message_tool_call import (
+    ChatCompletionMessageFunctionToolCall as OpenAIToolCall,
+    Function as OpenAIFunction,
+)
 
 from letta.agents.helpers import _maybe_get_approval_messages
 from letta.agents.letta_agent_v2 import LettaAgentV2
@@ -34,17 +38,30 @@ from letta.schemas.embedding_config import EmbeddingConfig
 from letta.schemas.letta_message import ApprovalReturn
 from letta.schemas.llm_config import LLMConfig
 from letta.schemas.memory import Memory
-from letta.security.audit import Attribution
 from letta.schemas.message import Message, MessageRole, ToolReturn
-from openai.types.chat.chat_completion_message_tool_call import (
-    Function as OpenAIFunction,
-)
-from openai.types.chat.chat_completion_message_tool_call import (
-    ChatCompletionMessageFunctionToolCall as OpenAIToolCall,
-)
 from letta.schemas.openai.chat_completion_response import UsageStatistics
 from letta.schemas.step_metrics import StepMetrics
 from letta.schemas.user import User
+from letta.security.audit import Attribution
+
+
+@pytest.fixture(autouse=True)
+def nobody_stops_these_runs(monkeypatch):
+    """There's no database here to ask, and without an answer a run ends."""
+    from letta.agents.letta_agent_v2 import LettaAgentV2
+
+    async def _was_stopped(self, run_id):
+        return False
+
+    monkeypatch.setattr(LettaAgentV2, "_was_stopped", _was_stopped)
+
+    from letta.agents.letta_agent_v3 import LettaAgentV3
+
+    async def _another_turn_was_here(self, messages):
+        return False
+
+    monkeypatch.setattr(LettaAgentV3, "_another_turn_was_here", _another_turn_was_here)
+
 
 
 # --------------------------------------------------------------------------
@@ -249,7 +266,6 @@ ARGS_Y = '{"path": "request-args-y"}'
 async def _drive_v3_step(agent, messages):
     """Consume the _step async generator; return (stop_reason, chunks)."""
     chunks = []
-    from letta.schemas.llm_config import LLMConfig as _LLMConfig
 
     adapter = _llm_adapter_mock()
     agen = agent._step(
@@ -430,7 +446,6 @@ class TestV2ApprovalBindingProductionPath:
     async def test_handle_ai_response_approval_waives_and_executes(self):
         """V2 _handle_ai_response: is_approval=True waives the approval rule
         and executes the call."""
-        from letta.schemas.openai.chat_completion_response import UsageStatistics
 
         agent = _make_v2_agent()
         _agent_tools(agent)
@@ -465,7 +480,6 @@ class TestV2ApprovalBindingProductionPath:
     async def test_handle_ai_response_denial_returns_error_result(self):
         """V2 _handle_ai_response: is_denial=True produces an error tool
         result carrying the denial reason, and executes nothing."""
-        from letta.schemas.openai.chat_completion_response import UsageStatistics
 
         agent = _make_v2_agent()
         _agent_tools(agent)

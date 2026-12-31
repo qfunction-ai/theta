@@ -83,11 +83,13 @@ class DatabaseRegistry:
         """
         max_retries = 3
         retry_delay = 0.1
+        was_given_out = False
 
         for attempt in range(max_retries):
             try:
                 async with async_session_factory() as session:
                     try:
+                        was_given_out = True
                         yield session
                         await session.commit()
                     except asyncio.CancelledError:
@@ -103,12 +105,12 @@ class DatabaseRegistry:
                         await session.close()
                 return
             except ConnectionError as e:
-                if attempt < max_retries - 1:
+                if attempt < max_retries - 1 and not was_given_out:  # what somebody works with already can't be given out a second time
                     logger.warning(f"Database connection error (attempt {attempt + 1}/{max_retries}): {e}. Retrying in {retry_delay}s...")
                     await asyncio.sleep(retry_delay)
                     retry_delay *= 2
                 else:
-                    logger.error(f"Database connection failed after {max_retries} attempts: {e}")
+                    logger.error(f"Database connection failed (attempt {attempt + 1}/{max_retries}): {e}")
                     from letta.errors import LettaServiceUnavailableError
 
                     raise LettaServiceUnavailableError(

@@ -36,6 +36,18 @@ from letta.schemas.memory import Memory
 from letta.schemas.step_metrics import StepMetrics
 from letta.schemas.user import User
 
+
+@pytest.fixture(autouse=True)
+def nobody_stops_these_runs(monkeypatch):
+    """There's no database here to ask, and without an answer a run ends."""
+    from letta.agents.letta_agent_v2 import LettaAgentV2
+
+    async def _was_stopped(self, run_id):
+        return False
+
+    monkeypatch.setattr(LettaAgentV2, "_was_stopped", _was_stopped)
+
+
 MULTI_AGENT_TOOL = "send_message_to_agent_async"
 
 _SEC_PATCHERS: list = []

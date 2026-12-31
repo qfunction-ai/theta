@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 from typing import List, Literal, Optional
 
@@ -692,12 +693,13 @@ class RunManager:
         if not own:
             return
         try:
-            redis_client = await get_redis_client()
-            holder = await redis_client.the_holder_of(key)
-            if holder is None:  # a Redis that started again has forgotten it
-                await redis_client.acquire_conversation_lock(conversation_id=key, token=own, otid_hash=None)
-            elif holder != own:
-                return  # somebody else goes on with the chat
+            async with asyncio.timeout(5):
+                redis_client = await get_redis_client()
+                holder = await redis_client.the_holder_of(key)
+                if holder is None:  # a Redis that started again has forgotten it
+                    await redis_client.acquire_conversation_lock(conversation_id=key, token=own, otid_hash=None)
+                elif holder != own:
+                    return  # somebody else goes on with the chat
         except Exception as e:  # the stop itself counts also without Redis
             logger.warning(f"The question that a stopped run answers couldn't be closed: {describe_error(e)}")
             return

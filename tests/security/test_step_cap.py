@@ -22,8 +22,6 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
-from letta.security.audit import Attribution
 from openai.types.chat.chat_completion_message_tool_call import (
     ChatCompletionMessageFunctionToolCall as OpenAIToolCall,
     Function as OpenAIFunction,
@@ -39,6 +37,19 @@ from letta.schemas.memory import Memory
 from letta.schemas.message import Message, MessageRole
 from letta.schemas.step_metrics import StepMetrics
 from letta.schemas.user import User
+from letta.security.audit import Attribution
+
+
+@pytest.fixture(autouse=True)
+def nobody_stops_these_runs(monkeypatch):
+    """There's no database here to ask, and without an answer a run ends."""
+    from letta.agents.letta_agent_v2 import LettaAgentV2
+
+    async def _was_stopped(self, run_id):
+        return False
+
+    monkeypatch.setattr(LettaAgentV2, "_was_stopped", _was_stopped)
+
 
 _SEC_PATCHERS: list = []
 

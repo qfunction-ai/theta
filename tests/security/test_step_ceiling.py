@@ -23,13 +23,24 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from letta.security.audit import Attribution
-
 from letta.helpers.step_ceiling import clamp_max_steps
+from letta.security.audit import Attribution
 from letta.settings import Settings
 
+
+@pytest.fixture(autouse=True)
+def nobody_stops_these_runs(monkeypatch):
+    """There's no database here to ask, and without an answer a run ends."""
+    from letta.agents.letta_agent_v2 import LettaAgentV2
+
+    async def _was_stopped(self, run_id):
+        return False
+
+    monkeypatch.setattr(LettaAgentV2, "_was_stopped", _was_stopped)
+
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-WITNESS = ROOT / "scripts/smoke/smoke_test.sh"  # noqa: F841  (anchor for reviewers skimming the file list)
+WITNESS = ROOT / "scripts/smoke/smoke_test.sh"
 
 
 # ---- helper units ----

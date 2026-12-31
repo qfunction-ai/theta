@@ -27,6 +27,19 @@ from tests.security.test_step_ceiling import (  # noqa: F401
     _run_v3,
     _stub_step_infra,
 )
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def nobody_stops_these_runs(monkeypatch):
+    """There's no database here to ask, and without an answer a run ends."""
+    from letta.agents.letta_agent_v2 import LettaAgentV2
+
+    async def _was_stopped(self, run_id):
+        return False
+
+    monkeypatch.setattr(LettaAgentV2, "_was_stopped", _was_stopped)
+
 
 AGENTS_DIR = Path("letta/agents")
 

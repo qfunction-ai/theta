@@ -80,8 +80,9 @@ async def one_after_the_other(run_id: Optional[str]):
     key, token, redis_client, is_ours = f"storing-{run_id}", str(uuid4()), None, False
     if run_id:
         try:
-            redis_client = await get_redis_client()
-            is_ours = await take_the_lock_for_a_stop(redis_client, key, token)
+            async with asyncio.timeout(_SECONDS_FOR_AN_ANSWER + 2):  # a Redis that says nothing at all mustn't hold a stop up
+                redis_client = await get_redis_client()
+                is_ours = await take_the_lock_for_a_stop(redis_client, key, token)
         except Exception as e:  # Redis is away: better without an order than not at all
             logger.warning(f"A stop and the storing of a step couldn't be put in order: {describe_error(e)}")
     try:
