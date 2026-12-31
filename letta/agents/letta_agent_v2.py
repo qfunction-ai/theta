@@ -1044,6 +1044,8 @@ class LettaAgentV2(BaseAgentV2):
         canary = self.canary_checker.canary_value
         if not canary or self.override_system is not None or self._has_looked_for_the_canary or not in_context_messages:
             return False
+        if self.agent_state.agent_type in (AgentType.react_agent, AgentType.workflow_agent):
+            return False  # their prompt has no memory blocks, so it can't hold one
         self._has_looked_for_the_canary = True
         first = in_context_messages[0]
         return first.role == MessageRole.system and bool(first.content) and canary not in (getattr(first.content[0], "text", None) or "")

@@ -127,6 +127,22 @@ def test_no_question_to_a_model_server_goes_past_the_limit():
         str(p.relative_to(letta))
         for folder in ("llm_api", "schemas/providers")
         for p in (letta / folder).rglob("*.py")
-        if re.search(r"httpx\.(AsyncClient|Client|get|post|stream)\((?!\")", p.read_text())
+        if re.search(r"aiohttp|httpx\.(AsyncClient|Client|get|post|stream)\(", p.read_text())
     }
     assert found <= its_own, found - its_own
+
+
+def test_a_prompt_that_cannot_hold_the_canary_is_not_built_again():
+    """Else it would change with every message, and the model server would never know its beginning."""
+    from types import SimpleNamespace
+
+    from letta.schemas.enums import AgentType
+    from tests.security.test_canary_order import _make_v3_agent
+
+    agent = _make_v3_agent()
+    agent.canary_checker.update_canary("CANARY-1")
+    message = SimpleNamespace(role="system", content=[SimpleNamespace(text="a prompt")])
+    agent.agent_state = SimpleNamespace(agent_type=AgentType.react_agent)
+    assert not agent._the_canary_is_missing([message])
+    agent.agent_state = SimpleNamespace(agent_type=AgentType.letta_v1_agent)
+    assert agent._the_canary_is_missing([message]) and not agent._the_canary_is_missing([message]), "once for a request"

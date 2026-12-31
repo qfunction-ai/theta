@@ -1,9 +1,10 @@
 from typing import Literal
 
-import aiohttp
+import httpx
 from pydantic import Field
 
 from letta.constants import DEFAULT_CONTEXT_WINDOW, DEFAULT_EMBEDDING_CHUNK_SIZE
+from letta.llm_api.http_clients import provider_async_httpx_client
 from letta.log import get_logger
 from letta.schemas.embedding_config import EmbeddingConfig
 from letta.schemas.enums import ProviderCategory, ProviderType
@@ -44,6 +45,13 @@ class OllamaProvider(OpenAIProvider):
         """
         return self.base_url if self.base_url.endswith("/v1") else f"{self.base_url.rstrip('/')}" + "/v1"
 
+    async def _the_models(self) -> dict:
+        async with provider_async_httpx_client(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
+            response = await client.get(f"{self.raw_base_url}/api/tags")
+        if response.status_code != 200:
+            raise Exception(f"Failed to list Ollama models: {response.status_code}")
+        return response.json()
+
     async def list_llm_models_async(self, include_without_tools: bool = False) -> list[LLMConfig]:
         """List available LLM Models from Ollama.
 
@@ -58,14 +66,7 @@ class OllamaProvider(OpenAIProvider):
 
         https://github.com/ollama/ollama/blob/main/docs/api.md#list-local-models
         """
-        endpoint = f"{self.raw_base_url}/api/tags"
-        async with aiohttp.ClientSession() as session:
-            async with session.get(endpoint, allow_redirects=False) as response:
-                if response.status != 200:
-                    # aiohttp: .text() is async
-                    error_text = await response.text()
-                    raise Exception(f"Failed to list Ollama models: {response.status} - {error_text}")
-                response_json = await response.json()
+        response_json = await self._the_models()
 
         configs: list[LLMConfig] = []
         for m in response_json.get("models", []):
@@ -167,13 +168,7 @@ class OllamaProvider(OpenAIProvider):
 
         https://github.com/ollama/ollama/blob/main/docs/api.md#list-local-models
         """
-        endpoint = f"{self.raw_base_url}/api/tags"
-        async with aiohttp.ClientSession() as session:
-            async with session.get(endpoint, allow_redirects=False) as response:
-                if response.status != 200:
-                    error_text = await response.text()
-                    raise Exception(f"Failed to list Ollama models: {response.status} - {error_text}")
-                response_json = await response.json()
+        response_json = await self._the_models()
 
         configs: list[EmbeddingConfig] = []
         for model in response_json.get("models", []):
@@ -224,14 +219,12 @@ class OllamaProvider(OpenAIProvider):
         payload = {"name": model_name}
 
         try:
-            timeout = aiohttp.ClientTimeout(total=2.0)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(endpoint, json=payload, allow_redirects=False) as response:
-                    if response.status != 200:
-                        error_text = await response.text()
-                        logger.warning(f"Failed to get model info for {model_name}: {response.status} - {error_text}")
-                        return None
-                    return await response.json()
+            async with provider_async_httpx_client(timeout=2.0) as client:
+                response = await client.post(endpoint, json=payload)
+            if response.status_code != 200:
+                logger.warning(f"Failed to get model info for {model_name}: {response.status_code}")
+                return None
+            return response.json()
         except Exception as e:
             logger.warning(f"Failed to get model details for {model_name} with error: {e}")
             return None

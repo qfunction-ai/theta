@@ -1,5 +1,4 @@
-import aiohttp
-
+from letta.llm_api.http_clients import provider_async_httpx_client
 from letta.log import get_logger
 from letta.utils import smart_urljoin
 
@@ -15,8 +14,8 @@ async def mistral_get_model_list_async(url: str, api_key: str) -> dict:
 
     logger.debug("Requesting the model list")
 
-    async with aiohttp.ClientSession() as session:
+    async with provider_async_httpx_client(timeout=30.0) as client:
         # TODO add query param "tool" to be true
-        async with session.get(url, headers=headers, allow_redirects=False) as response:
-            response.raise_for_status()
-            return await response.json()
+        response = await client.get(url, headers=headers)
+        response.raise_for_status()
+        return response.json()
