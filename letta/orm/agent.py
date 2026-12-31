@@ -135,12 +135,16 @@ class Agent(SqlalchemyBase, OrganizationMixin, ProjectMixin, TemplateEntityMixin
         lazy="selectin",
         doc="Environment variables associated with this agent.",
     )
-    tools: Mapped[List["Tool"]] = relationship("Tool", secondary="tools_agents", lazy="selectin", passive_deletes=True)
+    # the order of the tools and of the blocks is part of what the model reads: the same for equal agents, and on every turn
+    tools: Mapped[List["Tool"]] = relationship(
+        "Tool", secondary="tools_agents", lazy="selectin", passive_deletes=True, order_by="Tool.name, Tool.id"
+    )
     sources: Mapped[List["Source"]] = relationship("Source", secondary="sources_agents", lazy="selectin")
     core_memory: Mapped[List["Block"]] = relationship(
         "Block",
         secondary="blocks_agents",
         lazy="selectin",
+        order_by="Block.label, Block.id",
         passive_deletes=True,  # Ensures SQLAlchemy doesn't fetch blocks_agents rows before deleting
         back_populates="agents",
         doc="Blocks forming the core memory of the agent.",
