@@ -290,7 +290,7 @@ def test_a_cancelled_run_does_not_delete_the_new_holder_lock():
         metrics.update_async = AsyncMock(return_value=None)
         metrics_model.read_async = AsyncMock(return_value=metrics)
         registry.async_session = MagicMock()
-        registry.async_session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
+        registry.async_session.return_value.__aenter__ = AsyncMock(return_value=AsyncMock())
         registry.async_session.return_value.__aexit__ = AsyncMock(return_value=None)
 
         asyncio.run(
@@ -363,7 +363,7 @@ def test_a_terminal_update_does_not_delete_the_new_holder_lock():
         metrics.update_async = AsyncMock(return_value=None)
         metrics_model.read_async = AsyncMock(return_value=metrics)
         registry.async_session = MagicMock()
-        registry.async_session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
+        registry.async_session.return_value.__aenter__ = AsyncMock(return_value=AsyncMock())
         registry.async_session.return_value.__aexit__ = AsyncMock(return_value=None)
 
         asyncio.run(

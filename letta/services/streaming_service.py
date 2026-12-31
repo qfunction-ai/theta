@@ -1418,6 +1418,7 @@ class StreamingService:
 
             if lock_key and lock_value:
                 the_renewal = TheRenewal(redis_client, lock_key, lock_value, _still_runs, _on_loss)
+                agent_loop.looks_for_its_lock = the_renewal.looks_now
 
             try:
                 stream = agent_loop.stream(

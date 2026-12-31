@@ -75,6 +75,7 @@ class TheOnlyTurn:
         self._renewal = TheRenewal(
             self._redis_client, self._lock_key, the_lock_value(self.token, self._request_token), _still_runs, _on_loss
         )
+        agent_loop.looks_for_its_lock = self._renewal.looks_now
 
     async def ends(self) -> None:
         if self._renewal is not None:

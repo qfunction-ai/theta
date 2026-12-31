@@ -5700,7 +5700,7 @@ def test_many_stops_at_once_answer_the_question_once(the_vllm_world):
 
 
 def test_an_answer_and_a_stop_at_once(the_vllm_world):
-    """One of them wins. The call never both runs and counts as stopped, and the chat goes on."""
+    """One of them wins, and the chat goes on. A call that had begun before the stop says that it may have run."""
     for a_pause in (0, 0.01, 0.03, 0.06, 0.1):
         the_agent = _a_vllm_agent(the_vllm_world)
         the_answer, the_run = _it_waits(the_vllm_world, the_agent, None, "an approval")
@@ -5710,7 +5710,8 @@ def test_an_answer_and_a_stop_at_once(the_vllm_world):
         assert _stop_the_wait(the_vllm_world, "the conversation's cancel", the_run).status_code in (200, 409)
         the_turn.result(20)
         (the_result,) = [a_row for a_row in _the_chat(the_agent, None) if a_row.role == "tool"]
-        assert _the_call_ran(the_agent) is (the_result.tool_returns[0].status == "success"), (a_pause, the_result.tool_returns)
+        if "it may have run" not in str(the_result.tool_returns):  # that's said if the stop came after the call had begun
+            assert _the_call_ran(the_agent) is (the_result.tool_returns[0].status == "success"), (a_pause, the_result.tool_returns)
         _STATE.requests = []
         assert _send(the_vllm_world, "agent plain", the_agent, None, "go on")[0] == 200, a_pause
         _every_call_has_one_result(_STATE.requests[-1])
@@ -5722,3 +5723,120 @@ def test_the_audit_log_says_who_stopped_a_chat_that_waited(the_vllm_world):
     assert _stop_the_wait(the_vllm_world, "the conversation's cancel", the_run).status_code == 200
     (the_event,) = _the_events_of_the_run(the_run, "run_cancelled")
     assert the_event.principal_id or the_event.actor_id
+
+
+# --- a stop counts, and only once -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("how", ["the agent's cancel", "the conversation's cancel", "the run's abort"])
+@pytest.mark.parametrize("is_the_agents_own", [True, False])
+def test_a_stop_while_the_allowed_call_runs_closes_the_question(the_vllm_world, monkeypatch, is_the_agents_own, how):
+    """Else the chat would still end with the question, and a second yes would run the same call again."""
+    import asyncio
+
+    from letta.services.tool_executor.core_tool_executor import LettaCoreToolExecutor
+
+    the_agent, the_starts, the_real_one = _a_vllm_agent(the_vllm_world), [], LettaCoreToolExecutor.execute
+    the_conversation = None if is_the_agents_own else _a_conversation_with(the_vllm_world, the_agent)
+    the_yes, _ = _it_waits(the_vllm_world, the_agent, the_conversation, "an approval")
+
+    async def _slowly(self, *args, **more):
+        the_starts.append(1)
+        await asyncio.sleep(2)
+        return await the_real_one(self, *args, **more)
+
+    monkeypatch.setattr(LettaCoreToolExecutor, "execute", _slowly)
+    _STATE.answers = [{"text": "one"}, {"text": "two"}]
+    the_turn = _in_the_background(lambda: _answer_it(the_vllm_world, the_agent, the_conversation, the_yes))
+    while not the_starts:
+        time.sleep(0.05)
+    (the_run,) = [a_row for a_row in _the_run_row(the_agent) if a_row.status in ("created", "running")]
+    _stop(the_vllm_world, how, the_run)
+    the_second_yes = _answer_it(the_vllm_world, the_agent, the_conversation, the_yes)
+    assert the_second_yes.status_code in (400, 409), the_second_yes.text[:300]
+    the_turn.result(20)
+    assert len(the_starts) == 1, "the call ran twice"
+    _STATE.requests = []
+    the_way = "agent plain" if is_the_agents_own else "conversation plain"
+    assert _send(the_vllm_world, the_way, the_agent, the_conversation, "go on")[0] == 200
+    _every_call_has_one_result(_STATE.requests[-1])
+    assert "it may have run" in json.dumps(_STATE.requests[-1]["messages"]), "the model isn't told that the call had begun"
+    assert [a_row.status for a_row in _the_run_row(the_agent) if a_row.id == the_run.id] == ["cancelled"]
+
+
+@pytest.fixture
+def a_real_redis(the_vllm_world, monkeypatch, tmp_path):
+    import shutil
+    import subprocess
+
+    from letta.data_sources import redis_client
+    from letta.settings import settings
+
+    if not shutil.which("redis-server"):
+        pytest.skip("there is no redis-server here")
+    the_port, the_process = _the_free_port(), []
+
+    def _start_again():
+        for a_process in the_process:
+            a_process.terminate()
+            a_process.wait()
+        the_line = ["redis-server", "--port", str(the_port), "--bind", "127.0.0.1", "--save", "", "--dir", str(tmp_path)]
+        the_process[:] = [subprocess.Popen(the_line, stdout=subprocess.DEVNULL)]
+        time.sleep(0.5)
+
+    _start_again()
+    monkeypatch.setattr(settings, "redis_host", "127.0.0.1")
+    monkeypatch.setattr(settings, "redis_port", the_port)
+    monkeypatch.setattr(redis_client, "_client_instance", None)
+    yield _start_again
+    the_process[0].terminate()
+
+
+def _cancel_the_agent(the_world, the_agent):
+    the_response = _the_call(the_world, "POST", f"/v1/agents/{the_agent}/messages/cancel")
+    return the_response.status_code, the_response.json()
+
+
+def test_the_agents_cancel_stops_what_runs_or_waits_and_says_so(the_vllm_world, a_real_redis):
+    """Redis knows the last run of the agent only, whatever has become of it."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_conversation = _a_conversation_with(the_vllm_world, the_agent)
+
+    # nothing runs
+    _STATE.answers = [{"text": "one"}]
+    assert _send(the_vllm_world, "agent plain", the_agent, None)[0] == 200
+    the_status, the_answer = _cancel_the_agent(the_vllm_world, the_agent)
+    assert the_status == 409 and "NO_ACTIVE_RUNS_TO_CANCEL" in json.dumps(the_answer), the_answer
+
+    # a turn runs, and one of another conversation has ended since
+    _STATE.answers = [{"text": "slow", "seconds": 5}, {"text": "fast"}]
+    the_turn, the_run = _a_running_turn(the_vllm_world, "agent plain", the_agent, None)
+    assert _send(the_vllm_world, "conversation plain", the_agent, the_conversation)[0] == 200
+    assert _cancel_the_agent(the_vllm_world, the_agent) == (200, {the_run.id: "cancelled"})
+    the_turn.result(20)
+    assert [a_row.status for a_row in _the_run_row(the_agent) if a_row.id == the_run.id] == ["cancelled"]
+
+    # its own chat waits, and a turn of another conversation has ended since
+    _, the_run_that_waits = _it_waits(the_vllm_world, the_agent, None, "an approval")
+    _STATE.answers = [{"text": "three"}, {"text": "four"}]
+    assert _send(the_vllm_world, "conversation plain", the_agent, the_conversation)[0] == 200
+    assert _cancel_the_agent(the_vllm_world, the_agent) == (200, {the_run_that_waits.id: "cancelled"})
+    assert _send(the_vllm_world, "agent plain", the_agent, None, "go on")[0] == 200
+
+
+@pytest.mark.parametrize("is_the_agents_own", [True, False])
+def test_a_turn_stores_nothing_after_another_one_took_the_conversation(the_vllm_world, a_real_redis, is_the_agents_own):
+    """A Redis that starts again has forgotten the locks. The second turn gets in, and then only that one counts."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_conversation = None if is_the_agents_own else _a_conversation_with(the_vllm_world, the_agent)
+    the_way = "agent plain" if is_the_agents_own else "conversation plain"
+    _STATE.answers = [{"text": "slow", "seconds": 4}, {"text": "fast"}, {"text": "third"}]
+    the_turn, the_first_run = _a_running_turn(the_vllm_world, the_way, the_agent, the_conversation)
+    a_real_redis()
+    the_second = _send(the_vllm_world, the_way, the_agent, the_conversation, "the second one")
+    the_first = the_turn.result(30)
+    assert [the_first[0] == 200, the_second[0] == 200].count(True) == 1, (the_first, the_second)
+    _STATE.requests = []
+    assert _send(the_vllm_world, the_way, the_agent, the_conversation, "and now?")[0] == 200
+    the_context = json.dumps(_STATE.requests[-1]["messages"])
+    assert ("the second one" in the_context) == (the_second[0] == 200), "a turn that counted is gone"

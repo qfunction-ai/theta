@@ -903,15 +903,15 @@ async def cancel_conversation(
                 except Exception as e:
                     logger.error(f"Failed to cancel Lettuce run {run_id}: {e}")
 
-            await server.run_manager.cancel_run(
+            is_cancelled = await server.run_manager.cancel_run(
                 actor=actor, agent_id=agent_id, run_id=run_id, attribution=headers.attribution
             )
         except Exception as e:
             results[run_id] = "failed"
             logger.error(f"Failed to cancel run {run_id}: {str(e)}")
             continue
-        results[run_id] = "cancelled"
-        logger.info(f"Cancelled run {run_id}")
+        results[run_id] = "cancelled" if is_cancelled else "failed"
+        logger.info(f"Run {run_id} is {'cancelled' if is_cancelled else 'not cancelled: it had ended'}")
 
     return results
 

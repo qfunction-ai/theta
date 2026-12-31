@@ -6,7 +6,9 @@ While the run goes on, one task here renews it.
 
 import asyncio
 import time
+from contextlib import asynccontextmanager
 from typing import Awaitable, Callable, Optional
+from uuid import uuid4
 
 from letta.errors import ConversationBusyError
 from letta.log import describe_error, get_logger
@@ -67,6 +69,28 @@ async def take_the_lock_for_a_stop(redis_client, lock_key: str, token: str) -> b
             await asyncio.sleep(0.1)
 
 
+@asynccontextmanager
+async def one_after_the_other(run_id: Optional[str]):
+    """The stop of a run, and the moment when it looks for a stop and then stores its step.
+
+    Without this, a stop between the look and the storing would count, and the step would be stored as well.
+    """
+    from letta.data_sources.redis_client import get_redis_client
+
+    key, token, redis_client, is_ours = f"storing-{run_id}", str(uuid4()), None, False
+    if run_id:
+        try:
+            redis_client = await get_redis_client()
+            is_ours = await take_the_lock_for_a_stop(redis_client, key, token)
+        except Exception as e:  # Redis is away: better without an order than not at all
+            logger.warning(f"A stop and the storing of a step couldn't be put in order: {describe_error(e)}")
+    try:
+        yield
+    finally:
+        if is_ours:
+            await redis_client.release_conversation_lock(key, token=token)
+
+
 async def _is_waiting_for_an_answer(lock_key: str, actor) -> bool:
     """Whether the last message of the conversation, or of the agent's own one, is a request for an approval."""
     from sqlalchemy import select
@@ -103,8 +127,27 @@ class TheRenewal:
     """Renews a lock until the run ends. Whoever starts it ends it, before the lock is given back."""
 
     def __init__(self, redis_client, lock_key: str, lock_value: str, still_runs: Callable[[], Awaitable[bool]], on_loss: Callable[[], None]):
-        self._is_over = asyncio.Event()
-        self._task = asyncio.create_task(_keep(redis_client, lock_key, lock_value, still_runs, on_loss, self._is_over))
+        self._redis_client, self._lock_key, self._lock_value, self._on_loss = redis_client, lock_key, lock_value, on_loss
+        self._is_over, self._was_gone = asyncio.Event(), False
+        self._task = asyncio.create_task(_keep(redis_client, lock_key, lock_value, still_runs, on_loss, self._is_over, self._it_was_gone))
+
+    def _it_was_gone(self) -> None:
+        self._was_gone = True
+
+    async def looks_now(self) -> bool:
+        """Before a step is stored. A Redis that starts again has forgotten every lock, and somebody else can have taken this one since.
+
+        True if it was gone for a while: then another turn can have come and ended in between.
+        """
+        try:
+            what_it_found = await self._redis_client.renew_conversation_lock(self._lock_key, self._lock_value)
+            if what_it_found == SOMEONE_ELSES:
+                logger.warning("A run lost the lock of its conversation to another one and stores nothing more.")
+                self._on_loss()
+            self._was_gone = self._was_gone or what_it_found == TAKEN_AGAIN
+        except Exception as e:
+            logger.warning(f"The lock of a conversation couldn't be renewed: {describe_error(e)}")
+        return self._was_gone
 
     async def ends(self) -> None:
         """It isn't cut off in the middle of a question: a database connection doesn't take that well, and a
@@ -121,7 +164,7 @@ async def _pause(is_over: asyncio.Event, the_seconds: float) -> None:
         pass
 
 
-async def _keep(redis_client, lock_key, lock_value, still_runs, on_loss, is_over) -> None:
+async def _keep(redis_client, lock_key, lock_value, still_runs, on_loss, is_over, it_was_gone=lambda: None) -> None:
     from letta.data_sources.redis_client import conversation_lock_ttl_seconds, the_token_of
     from letta.settings import settings
 
@@ -144,6 +187,8 @@ async def _keep(redis_client, lock_key, lock_value, still_runs, on_loss, is_over
                 logger.warning("A run lost the lock of its conversation to another one and ends.")
                 on_loss()
                 return
+            if what_it_found == TAKEN_AGAIN:
+                it_was_gone()
             if what_it_found == TAKEN_AGAIN and not await still_runs():
                 # it was stopped just now
                 await redis_client.release_conversation_lock(lock_key, token=the_token_of(lock_value))

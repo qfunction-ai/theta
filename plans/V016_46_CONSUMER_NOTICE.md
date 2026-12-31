@@ -233,7 +233,10 @@ and after about a second in another one. The same happens when the run is delete
 or its app is revoked.
 
 - The next message to the conversation works at once, also after an abort.
-- Nothing of the stopped answer is stored. The run says `cancelled`, as before.
+- Nothing of the stopped answer is stored. The run says `cancelled`, as before. A stop that comes in the very last moment, when the
+  answer is stored already, doesn't take it away again.
+- `/v1/agents/{id}/messages/cancel` stops every active run of the agent, and ends the wait of its own chat. The answer says `failed` for
+  a run that had ended before. If there was nothing to stop, it's a 409, as at the conversation's cancel.
 - A stop also ends the check of a model and a summary, and no other try begins.
 - There is a new security event, `run_cancelled`: the run, the agent and who
   asked. A second stop of the same run writes none.
@@ -251,7 +254,8 @@ that nothing runs, and the chat went on waiting. Now each of the ways above ends
 
 - Each open call gets a refusal as its result, and nothing runs. The next message works at once.
 - **An answer that comes later is refused,** and doesn't start the chat again. If an answer and a stop come at the same moment, one of
-  them wins, and the call never both runs and counts as stopped.
+  them wins. A tool that has begun when the stop comes can't be taken back: its result says that it may have run, and no second yes
+  runs it again.
 - **A stop concerns its own chat only.** The cancel of an agent's own chat (`/v1/conversations/default/cancel` with `agent_id`) no longer
   stops the agent's other conversations.
 - If there is nothing to stop, the 409 has the `error_code` `NO_ACTIVE_RUNS_TO_CANCEL`.

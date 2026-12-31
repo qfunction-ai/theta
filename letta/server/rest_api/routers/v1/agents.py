@@ -12,8 +12,7 @@ from letta.agents.agent_loop import AgentLoop
 from letta.agents.base_agent_v2 import BaseAgentV2
 from letta.agents.letta_agent import LettaAgent
 from letta.agents.letta_agent_v3 import LettaAgentV3
-from letta.constants import DEFAULT_MAX_STEPS, DEFAULT_MESSAGE_TOOL, DEFAULT_MESSAGE_TOOL_KWARG, REDIS_RUN_ID_PREFIX
-from letta.data_sources.redis_client import get_redis_client
+from letta.constants import DEFAULT_MAX_STEPS, DEFAULT_MESSAGE_TOOL, DEFAULT_MESSAGE_TOOL_KWARG
 from letta.errors import (
     AgentFileImportError,
     HandleNotFoundError,
@@ -2096,11 +2095,9 @@ async def cancel_message(
     headers: HeaderParams = Depends(get_headers),
 ) -> dict:
     """
-    Cancel runs associated with an agent. If run_ids are passed in, cancel those in particular.
-
-    Note to cancel active runs associated with an agent, redis is required.
+    Cancel the runs of an agent that are active now, and end the wait of its own chat for an approval. If run_ids are passed in, cancel
+    those in particular. The answer says for each run whether it is `cancelled`; `failed` also means that it had ended before.
     """
-    # TODO: WHY DOES THIS CANCEL A LIST OF RUNS?
     actor = await server.user_manager.get_actor_or_default_async(actor_id=headers.actor_id)
     # the agent must belong to the caller's organization
     await server.agent_manager.validate_agent_exists_async(agent_id, actor)
@@ -2115,33 +2112,16 @@ async def cancel_message(
     if not settings.track_agent_run:
         raise HTTPException(status_code=400, detail="Agent run tracking is disabled")
     run_ids = request.run_ids if request else None
-    if not run_ids:
-        run_id = None
-        try:
-            redis_client = await get_redis_client()
-            run_id = await redis_client.get(f"{REDIS_RUN_ID_PREFIX}:{agent_id}")
-        except Exception as e:
-            # Redis is optional; fall back to DB to avoid surfacing 5XXs for cancellation.
-            logger.warning(f"Failed to look up run to cancel in redis for agent {agent_id}, falling back to DB: {e}")
-
-        if run_id is None:
-            logger.warning("Cannot find run associated with agent to cancel in redis, fetching from db.")
-            runs = await server.run_manager.list_runs(
-                actor=actor,
-                statuses=[RunStatus.created, RunStatus.running],
-                ascending=False,
-                agent_id=agent_id,  # NOTE: this will override agent_ids if provided
-                limit=100,  # Limit to 100 most recent active runs for cancellation
-            )
-            run_ids = [run.id for run in runs]
-        else:
-            run_ids = [run_id]
-
-    if not run_ids:
-        waited = await server.run_manager.stop_a_wait(agent_id, None, actor, headers.attribution)
-        if waited is None:
-            raise NoActiveRunsToCancelError(agent_id=agent_id)
-        return {waited.id: "cancelled"}
+    all_of_them = not run_ids
+    if all_of_them:
+        runs = await server.run_manager.list_runs(
+            actor=actor,
+            statuses=[RunStatus.created, RunStatus.running],
+            ascending=False,
+            agent_id=agent_id,  # NOTE: this will override agent_ids if provided
+            limit=100,  # Limit to 100 most recent active runs for cancellation
+        )
+        run_ids = [run.id for run in runs]
 
     results = {}
     for run_id in run_ids:
@@ -2155,7 +2135,7 @@ async def cancel_message(
                     # Do not surface cancellation failures as 5XXs.
                     logger.error(f"Failed to cancel Lettuce run {run_id}: {e}")
 
-            await server.run_manager.cancel_run(
+            is_cancelled = await server.run_manager.cancel_run(
                 actor=actor, agent_id=agent_id, run_id=run_id, attribution=headers.attribution
             )
         except Exception as e:
@@ -2163,8 +2143,14 @@ async def cancel_message(
             # Cancellation failures should not raise errors back to the client.
             logger.error(f"Failed to cancel run {run_id}: {str(e)}")
             continue
-        results[run_id] = "cancelled"
-        logger.info(f"Cancelled run {run_id}")
+        results[run_id] = "cancelled" if is_cancelled else "failed"
+        logger.info(f"Run {run_id} is {'cancelled' if is_cancelled else 'not cancelled: it had ended'}")
+    if all_of_them:  # and the agent's own chat can wait for somebody, with no run at all
+        waited = await server.run_manager.stop_a_wait(agent_id, None, actor, headers.attribution)
+        if waited is not None:
+            results[waited.id] = "cancelled"
+        if not results:
+            raise NoActiveRunsToCancelError(agent_id=agent_id)
     return results
 
 

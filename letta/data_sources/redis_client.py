@@ -344,6 +344,12 @@ class AsyncRedisClient:
         )
         return {1: OURS, 0: TAKEN_AGAIN}.get(int(found), SOMEONE_ELSES)
 
+    async def the_holder_of(self, conversation_id: str) -> Optional[str]:
+        """The token of whoever has the conversation now. Raises if Redis doesn't answer."""
+        found = await (await self.get_client()).get(f"{CONVERSATION_LOCK_PREFIX}{conversation_id}")
+        found = found.decode() if isinstance(found, bytes) else found
+        return the_token_of(found) if found else None
+
     async def release_conversation_lock(self, conversation_id: str, token: Optional[str] = None) -> bool:
         """
         Release a conversation lock by conversation_id.
@@ -821,6 +827,11 @@ class NoopAsyncRedisClient(AsyncRedisClient):
         from letta.services import in_process_lock
 
         return in_process_lock.renew(conversation_id, the_token_of(lock_value))
+
+    async def the_holder_of(self, conversation_id: str) -> Optional[str]:
+        from letta.services import in_process_lock
+
+        return in_process_lock.the_holders_token(conversation_id) if in_process_lock.is_held(conversation_id) else None
 
     async def release_conversation_lock(self, conversation_id: str, token: Optional[str] = None) -> bool:
         """Release the in-process lock, if this caller still holds it."""

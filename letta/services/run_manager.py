@@ -343,12 +343,17 @@ class RunManager:
     ) -> PydanticRun:
         """Update a run using a RunUpdate object. With `stopped_by`, somebody asked for its end: that's an event."""
         async with db_registry.async_session() as session:
-            if stopped_by is not None:
+            if stopped_by is not None or update.status is not None:
                 from sqlalchemy import select
 
-                # several stops at the same time are one stop, with one event: the others wait here, and see it
-                await session.execute(select(RunModel.id).where(RunModel.id == run_id).with_for_update(key_share=True))
+                from letta.orm.run import Run
+
+                # several stops at the same time are one stop, with one event: the others wait here, and see it. So does the run's own
+                # ending: it would say `completed` over a stop that came since it was read
+                await session.execute(select(Run.id).where(Run.id == run_id).with_for_update(key_share=True))
             run = await RunModel.read_async(db_session=session, identifier=run_id, actor=actor)
+            if stopped_by is not None and run.completed_at and run.stop_reason not in (None, StopReasonType.requires_approval):
+                return run.to_pydantic()  # the stop came too late: it has ended, and says how
 
             # Check if this is a terminal update and whether we should dispatch a callback
             needs_callback = False
@@ -664,14 +669,34 @@ class RunManager:
     @enforce_types
     async def stop_run(self, run: PydanticRun, actor: PydanticUser, attribution: Optional[Attribution] = None) -> PydanticRun:
         """The one way to stop a run: it ends the request to the model, and frees the conversation."""
-        return await self.update_run_by_id_async(
-            run_id=run.id,
-            update=RunUpdate(status=RunStatus.cancelled, stop_reason=StopReasonType.cancelled),
-            actor=actor,
-            # in agent-direct mode the lock is the agent's; the run's own token is checked
-            conversation_id=run.conversation_id or run.agent_id,
-            stopped_by=attribution or Attribution.NO_API_PRINCIPAL,
-        )
+        from letta.services.lock_renewal import one_after_the_other
+
+        async with one_after_the_other(run.id):
+            await self._close_the_question_it_answers(run, actor, attribution)
+            return await self.update_run_by_id_async(
+                run_id=run.id,
+                update=RunUpdate(status=RunStatus.cancelled, stop_reason=StopReasonType.cancelled),
+                actor=actor,
+                # in agent-direct mode the lock is the agent's; the run's own token is checked
+                conversation_id=run.conversation_id or run.agent_id,
+                stopped_by=attribution or Attribution.NO_API_PRINCIPAL,
+            )
+
+    async def _close_the_question_it_answers(self, run: PydanticRun, actor: PydanticUser, attribution: Optional[Attribution]) -> None:
+        """A run that works on the answer to an approval stores it together with the tool's result. Until then the chat ends with the question.
+
+        If it stayed there, a second yes would run the same call again. This happens while the run still has the conversation, so nobody
+        can answer in between, and the run can store nothing meanwhile.
+        """
+        key, own = run.conversation_id or run.agent_id, (run.metadata or {}).get("conversation_lock_token")
+        if not own or await (await get_redis_client()).the_holder_of(key) != own:
+            return  # it's over, or somebody else goes on with the chat
+        agent_state = await self.agent_manager.get_agent_by_id_async(agent_id=run.agent_id, actor=actor)
+        messages = await self._the_chat(agent_state, run.conversation_id, actor)
+        if not messages or not messages[-1].is_approval_request() or messages[-1].run_id in (None, run.id):
+            return
+        asked_by = await self.get_run_by_id(run_id=messages[-1].run_id, actor=actor)
+        await self._refuse_the_open_calls(agent_state, run.conversation_id, messages, asked_by, actor, attribution, it_had_begun=True)
 
     async def cancel_run(
         self,
@@ -679,49 +704,37 @@ class RunManager:
         agent_id: Optional[str] = None,
         run_id: Optional[str] = None,
         attribution: Optional[Attribution] = None,
-    ) -> None:
-        """Cancel a run."""
+    ) -> bool:
+        """Cancel a run. Gives whether it is stopped now: not, if it had ended before."""
 
-        # make sure run_id and agent_id are not both None
         if not run_id:
-            # get the last agent run
-            if not agent_id:
-                raise ValueError("Agent ID is required to cancel a run by ID")
-            logger.warning("Cannot find run associated with agent to cancel in redis, fetching from db.")
-            run_ids = await self.list_runs(
-                actor=actor,
-                ascending=False,
-                agent_id=agent_id,
-            )
-            run_ids = [run.id for run in run_ids]
-        else:
-            # get the agent
-            run = await self.get_run_by_id(run_id=run_id, actor=actor)
-            if not run:
-                raise NoResultFound(f"Run with id {run_id} not found")
-            agent_id = run.agent_id
+            raise ValueError("A run is needed to cancel it")
+        run = await self.get_run_by_id(run_id=run_id, actor=actor)
+        if not run:
+            raise NoResultFound(f"Run with id {run_id} not found")
+        agent_id = run.agent_id
 
         logger.info(
             "[Interrupt] Processing cancellation for run=%s, agent=%s, current_status=%s, current_stop_reason=%s",
             run_id,
             agent_id,
-            run.status if run else "unknown",
-            run.stop_reason if run else "unknown",
+            run.status,
+            run.stop_reason,
         )
 
         # Cancellation should be idempotent: if a run is already terminated, treat this as a no-op.
         # This commonly happens when a run finishes between client request and server handling.
         if run.stop_reason and run.stop_reason not in [StopReasonType.requires_approval]:
             logger.debug(f"Run {run_id} cannot be cancelled because it is already terminated with stop reason: {run.stop_reason.value}")
-            return
+            return run.status == RunStatus.cancelled
 
         if run.stop_reason == StopReasonType.requires_approval:
-            await self.stop_a_wait(run.agent_id, run.conversation_id, actor, attribution, run_id=run_id)
-            return
+            return await self.stop_a_wait(run.agent_id, run.conversation_id, actor, attribution, run_id=run_id) is not None
         # The turn that runs writes its own messages, and nothing is written for it here ...
-        await self.stop_run(run, actor, attribution)
+        run = await self.stop_run(run, actor, attribution)
         # ... unless its question to somebody outside stands in the chat already: between that and the end of the run, or after a crash
-        await self.stop_a_wait(run.agent_id, run.conversation_id, actor, attribution, run_id=run_id)
+        waited = await self.stop_a_wait(run.agent_id, run.conversation_id, actor, attribution, run_id=run_id)
+        return waited is not None or run.status == RunStatus.cancelled
 
     async def stop_a_wait(
         self,
@@ -768,7 +781,7 @@ class RunManager:
         return list(await ConversationManager().get_messages_for_conversation(conversation_id=conversation_id, actor=actor))
 
     @staticmethod
-    async def _refuse_the_open_calls(agent_state, conversation_id, messages, run, actor, attribution) -> None:
+    async def _refuse_the_open_calls(agent_state, conversation_id, messages, run, actor, attribution, it_had_begun=False) -> None:
         from letta.agents.agent_loop import AgentLoop
         from letta.agents.letta_agent_v3 import LettaAgentV3
         from letta.constants import TOOL_CALL_DENIAL_ON_CANCEL
@@ -780,13 +793,14 @@ class RunManager:
             create_tool_returns_for_denials,
         )
 
+        why = TOOL_CALL_DENIAL_ON_CANCEL + (" It had been allowed before, so it may have run in part or as a whole." if it_had_begun else "")
         request = messages[-1]
         asked = list(request.tool_calls or [])
         # calls of the same answer that needed nobody's yes stand in the message before it, and they have no result either
         before = messages[-2] if len(messages) > 1 and messages[-2].role == MessageRole.assistant else None
         others = [call for call in (before.tool_calls or [] if before else []) if call.id not in {a.id for a in asked}]
         answer = ApprovalCreate(
-            approvals=[ApprovalReturn(tool_call_id=call.id, approve=False, reason=TOOL_CALL_DENIAL_ON_CANCEL) for call in asked],
+            approvals=[ApprovalReturn(tool_call_id=call.id, approve=False, reason=why) for call in asked],
             approval_request_id=request.id,
         )
         new_messages = [
@@ -794,7 +808,7 @@ class RunManager:
             create_tool_message_from_returns(
                 agent_id=agent_state.id,
                 model=agent_state.llm_config.model,
-                tool_returns=create_tool_returns_for_denials([*asked, *others], TOOL_CALL_DENIAL_ON_CANCEL, agent_state.timezone),
+                tool_returns=create_tool_returns_for_denials([*asked, *others], why, agent_state.timezone),
                 run_id=run.id,
             ),
         ]

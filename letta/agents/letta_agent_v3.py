@@ -95,6 +95,7 @@ from letta.services.conversation_manager import ConversationManager
 from letta.services.error_words import the_sentence, where_it_happened
 from letta.services.helpers.tool_parser_helper import runtime_override_tool_json_schema
 from letta.services.llm_router import get_llm_routing_client
+from letta.services.lock_renewal import one_after_the_other
 from letta.services.provider_manager import AUTO_MODE_HANDLES
 from letta.services.summarizer.compact import compact_messages
 from letta.services.summarizer.summarizer_config import CompactionSettings
@@ -1177,6 +1178,14 @@ class LettaAgentV3(LettaAgentV2):
                 context_window=self.agent_state.llm_config.context_window,
             )
 
+    async def _another_turn_was_here(self, messages: list[Message]) -> bool:
+        """Whether the chat ends with a message now that this turn doesn't know. With its own list, that turn would vanish from the context."""
+        if self.conversation_id:
+            ids = await ConversationManager().get_message_ids_for_conversation(conversation_id=self.conversation_id, actor=self.actor)
+        else:
+            ids = (await self.agent_manager.get_agent_by_id_async(agent_id=self.agent_state.id, actor=self.actor)).message_ids
+        return bool(ids) and ids[-1] not in {m.id for m in messages}
+
     async def _checkpoint_messages(self, run_id: str, step_id: str, new_messages: list[Message], in_context_messages: list[Message]):
         """
         Checkpoint the current message state - run this only when the current messages are 'safe' - meaning the step has completed successfully.
@@ -2022,14 +2031,23 @@ class LettaAgentV3(LettaAgentV2):
 
             # step(...) has successfully completed! now we can persist messages and update the in-context messages + save metrics
             # persistence needs to happen before streaming to minimize chances of agent getting into an inconsistent state
-            self._needs_its_lock()
-            step_progression, step_metrics = await self._step_checkpoint_finish(step_metrics, agent_step_span, logged_step)
-            await self._checkpoint_messages(
-                run_id=run_id,
-                step_id=step_id,
-                new_messages=input_messages_to_persist + new_messages,
-                in_context_messages=messages,  # update the in-context messages
-            )
+            async with one_after_the_other(run_id):
+                if run_id and await self._check_run_cancellation(run_id):
+                    # nothing of a stopped step is stored, and the caller gets nothing that isn't
+                    del self.response_messages[len(self.response_messages) - len(new_messages) :]
+                    del messages[len(messages) - len(new_messages) :]
+                    raise LLMRequestStoppedError()
+                looks_for_its_lock = getattr(self, "looks_for_its_lock", None)
+                if looks_for_its_lock and await looks_for_its_lock() and await self._another_turn_was_here(messages):
+                    self.has_lost_its_lock = True
+                self._needs_its_lock()
+                step_progression, step_metrics = await self._step_checkpoint_finish(step_metrics, agent_step_span, logged_step)
+                await self._checkpoint_messages(
+                    run_id=run_id,
+                    step_id=step_id,
+                    new_messages=input_messages_to_persist + new_messages,
+                    in_context_messages=messages,  # update the in-context messages
+                )
 
             # v0.16.32: emit security-flag events for THIS step before the
             # token/step branch point — covers both adapter modes (the teaching-app consumer
