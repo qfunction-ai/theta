@@ -411,6 +411,8 @@ def apply_seccomp_filter(blocked_syscalls, block_fork=True, allow_network=False,
             "mq_open", "mq_unlink", "mq_timedsend", "mq_timedreceive",
             "mq_notify", "mq_getsetattr",
             "bpf", "perf_event_open", "userfaultfd",
+            # Landlock doesn't cover these: they tell the names of files that nobody lets the tool read
+            "inotify_init", "inotify_init1", "inotify_add_watch", "fanotify_init", "fanotify_mark",
         ):
             _block_syscall(ctx, name)
 

@@ -2485,6 +2485,25 @@ def test_a_tool_that_the_policy_denies_is_recorded(the_live_world, the_route):
     assert "tool_executed" not in {an_event.event_type for an_event in the_events}
 
 
+@pytest.mark.parametrize("the_stream", [False, True])
+def test_the_model_has_the_canary_from_the_first_request_on(the_live_world, the_stream):
+    """Without it in the prompt, a model that gives its prompt away would set off no alarm. And no later request builds the prompt again."""
+    from letta.orm.block import Block
+    from letta.orm.blocks_agents import BlocksAgents
+
+    the_prompts = []
+    for _ in range(2):
+        before = len(_the_agents_requests())
+        _a_turn(the_live_world, the_stream)
+        the_prompts += [a_request["messages"][0]["content"] for a_request in _the_agents_requests()[before:]]
+    the_blocks = _the_rows(BlocksAgents, BlocksAgents.agent_id == the_live_world["agent_id"], the_order=BlocksAgents.block_id)
+    (the_canary,) = [
+        a_block.value for a_block in _the_rows(Block, Block.id.in_([a_row.block_id for a_row in the_blocks])) if a_block.label == "__canary__"
+    ]
+    assert len(the_prompts) >= 2 and [the_canary in a_prompt for a_prompt in the_prompts] == [True] * len(the_prompts)
+    assert len(set(the_prompts)) == 1, "the prompt changed between two requests"
+
+
 @pytest.mark.parametrize("the_pieces", [1000, 5])
 @pytest.mark.parametrize("the_route", ["native", "stream", "plain"])
 def test_the_canary_never_reaches_the_client(the_live_world, the_route, the_pieces):

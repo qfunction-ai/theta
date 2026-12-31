@@ -45,7 +45,7 @@ from letta.orm.errors import NoResultFound
 from letta.otel.tracing import _payload_capture_enabled, log_event, trace_method, tracer
 from letta.prompts.prompt_generator import PromptGenerator
 from letta.schemas.agent import AgentState, UpdateAgent
-from letta.schemas.enums import AgentType, LLMCallType, MessageStreamStatus, RunStatus, StepStatus
+from letta.schemas.enums import AgentType, LLMCallType, MessageRole, MessageStreamStatus, RunStatus, StepStatus
 from letta.schemas.letta_message import LettaMessage, MessageType
 from letta.schemas.letta_message_content import OmittedReasoningContent, ReasoningContent, RedactedReasoningContent, TextContent
 from letta.schemas.letta_request import ClientSkillSchema, ClientToolSchema
@@ -118,6 +118,8 @@ class LettaAgentV2(BaseAgentV2):
     This implementation uses a unified execution path through the _step method,
     supporting both blocking and streaming LLM interactions via the adapter pattern.
     """
+
+    _has_looked_for_the_canary = False  # see _the_canary_is_missing
 
     def __init__(
         self,
@@ -1005,9 +1007,10 @@ class LettaAgentV2(BaseAgentV2):
         Returns:
             Refreshed in-context messages.
         """
-        # Only rebuild when explicitly forced (e.g., after compaction).
+        # Only rebuild when explicitly forced (e.g., after compaction), or when the canary isn't in the prompt yet:
+        # its block is made with the first message, and the prompt is older than that.
         # Normal turns should not trigger system prompt recompilation.
-        if force_system_prompt_refresh:
+        if force_system_prompt_refresh or self._the_canary_is_missing(in_context_messages):
             try:
                 in_context_messages = await self._rebuild_memory(
                     in_context_messages,
@@ -1021,6 +1024,15 @@ class LettaAgentV2(BaseAgentV2):
         # Always scrub inner thoughts regardless of system prompt refresh
         in_context_messages = scrub_inner_thoughts_from_messages(in_context_messages, self.agent_state.llm_config)
         return in_context_messages
+
+    def _the_canary_is_missing(self, in_context_messages: list[Message]) -> bool:
+        """Whether the model has no canary to repeat. Said once for a request: a prompt that can't hold it isn't built again for every step."""
+        canary = self.canary_checker.canary_value
+        if not canary or self.override_system is not None or self._has_looked_for_the_canary or not in_context_messages:
+            return False
+        self._has_looked_for_the_canary = True
+        first = in_context_messages[0]
+        return first.role == MessageRole.system and bool(first.content) and canary not in (getattr(first.content[0], "text", None) or "")
 
     @trace_method
     def generate_request_system_prompt(

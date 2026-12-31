@@ -204,6 +204,10 @@ _CASES = [
     ("bpf", (0, 0), True, 13, ""),
     ("perf_event_open", (0, 0, 0, -1, 0), True, 13, ""),
     ("userfaultfd", (0,), True, 13, ""),
+    ("inotify_init1", (0,), True, 13, ""),
+    ("inotify_add_watch", (0, 0, 0), True, 13, ""),
+    ("fanotify_init", (0, 0), True, 13, ""),
+    ("fanotify_mark", (0, 0, 0, 0, 0), True, 13, ""),
 ]
 
 
