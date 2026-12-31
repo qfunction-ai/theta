@@ -1,9 +1,11 @@
+import asyncio
 import json
 import uuid
 from datetime import datetime
 from typing import AsyncGenerator, Optional, Tuple
 
 from opentelemetry.trace import Span
+from sqlalchemy.exc import SQLAlchemyError
 
 from letta.adapters.letta_llm_adapter import LettaLLMAdapter
 from letta.adapters.letta_llm_request_adapter import LettaLLMRequestAdapter
@@ -41,7 +43,7 @@ from letta.llm_api.tool_call_arguments import UNREADABLE_RESULT, read_tool_call_
 from letta.local_llm.constants import INNER_THOUGHTS_KWARG
 from letta.log import describe_error, get_logger
 from letta.observability import step_recorder_integration as _sri
-from letta.orm.errors import NoResultFound
+from letta.orm.errors import DatabaseTimeoutError, NoResultFound
 from letta.otel.tracing import _payload_capture_enabled, log_event, trace_method, tracer
 from letta.prompts.prompt_generator import PromptGenerator
 from letta.schemas.agent import AgentState, UpdateAgent
@@ -108,6 +110,10 @@ def _approval_response_matches_request(approval_request: Message, approval_respo
     """
     requested_call_id = approval_request.tool_calls[0].id if approval_request.tool_calls else None
     return approval_response.tool_call_id == requested_call_id
+
+
+# with these, nobody can tell whether a run was stopped
+THE_DATABASE_IS_AWAY = (SQLAlchemyError, DatabaseTimeoutError, OSError, TimeoutError)
 
 
 class LettaAgentV2(BaseAgentV2):
@@ -956,7 +962,13 @@ class LettaAgentV2(BaseAgentV2):
         if getattr(self, "_stopped_run_id", None) == run_id:
             return True  # once is enough: one event for one run
         try:
-            run = await self.run_manager.get_run_by_id(run_id=run_id, actor=self.actor)
+            try:
+                run = await self.run_manager.get_run_by_id(run_id=run_id, actor=self.actor)
+            except THE_DATABASE_IS_AWAY as e:
+                # the database didn't answer: once more, and then the run fails. A stopped one mustn't go on because nobody could tell
+                self.logger.warning(f"Failed to check whether the run {run_id} was stopped, and it's asked again: {describe_error(e)}")
+                await asyncio.sleep(0.5)
+                run = await self.run_manager.get_run_by_id(run_id=run_id, actor=self.actor)
             if run.status != RunStatus.cancelled:
                 from letta.security.principal_resume import principal_allowed, record_refused_principal
 
@@ -970,6 +982,8 @@ class LettaAgentV2(BaseAgentV2):
             # the run was deleted while it was going
             self._stopped_run_id = run_id
             return True
+        except THE_DATABASE_IS_AWAY:
+            raise
         except Exception as e:
             # Log the error but don't fail the execution
             self.logger.warning(f"Failed to check job cancellation status for job {run_id}: {describe_error(e)}")

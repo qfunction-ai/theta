@@ -8,6 +8,7 @@ and sets the accounts of the log. Every step is there because of the
 one after it, and nothing is printed that is a secret.
 """
 
+import ast
 import os
 import subprocess
 import sys
@@ -211,16 +212,29 @@ def a_process_environment(key):
     return environment
 
 
+def without_the_details(line):
+    """pg8000 writes everything that Postgres says into one line: {'C': its code, 'M': the message, 'D': the details, ...}"""
+    start = line.find("{'S'")
+    if start < 0:
+        return line
+    try:
+        said = ast.literal_eval(line[start:].strip())
+        return line[:start] + ", ".join(str(said[key]) for key in ("C", "M", "t", "c", "n") if said.get(key))
+    except (ValueError, SyntaxError):
+        return line[:start].strip() or "The database refused it."
+
+
 def the_reason(text):
     """The reason of a failure: the last line before the statement.
 
     The statement and its values are not shown: they can hold what
-    somebody has stored.
+    somebody has stored. Neither are the details of Postgres, which
+    quote a whole row.
     """
-    lines = [line for line in text.splitlines() if line.strip()]
+    lines = [line for line in text.splitlines() if line.strip() and not line.startswith(("DETAIL:", "CONTEXT:", "HINT:"))]
     for number, line in enumerate(lines):
         if line.startswith("[SQL:") and number:
-            return lines[number - 1]
+            return without_the_details(lines[number - 1])
     for line in reversed(lines):
         if not line.startswith((" ", "Traceback")):
             return line
