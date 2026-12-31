@@ -1178,6 +1178,12 @@ class LettaAgentV3(LettaAgentV2):
                 context_window=self.agent_state.llm_config.context_window,
             )
 
+    async def _the_run_is_there(self, run_id: str) -> bool:
+        try:
+            return bool(await self.run_manager.get_run_by_id(run_id=run_id, actor=self.actor))
+        except NoResultFound:
+            return False
+
     async def _another_turn_was_here(self, messages: list[Message]) -> bool:
         """Whether the chat ends with a message now that this turn doesn't know. With its own list, that turn would vanish from the context."""
         if self.conversation_id:
@@ -2032,7 +2038,11 @@ class LettaAgentV3(LettaAgentV2):
             # step(...) has successfully completed! now we can persist messages and update the in-context messages + save metrics
             # persistence needs to happen before streaming to minimize chances of agent getting into an inconsistent state
             async with one_after_the_other(run_id):
-                if run_id and await self._check_run_cancellation(run_id):
+                was_stopped = bool(run_id) and await self._check_run_cancellation(run_id)
+                # The answer to a question is stored with the results of its calls, also after a stop: they ran, and an open question could be
+                # answered again. Unless the stop has closed it already
+                closes_a_question = approval_response is not None and not await self._another_turn_was_here(messages)
+                if was_stopped and not closes_a_question:
                     # nothing of a stopped step is stored, and the caller gets nothing that isn't
                     del self.response_messages[len(self.response_messages) - len(new_messages) :]
                     del messages[len(messages) - len(new_messages) :]
@@ -2043,11 +2053,14 @@ class LettaAgentV3(LettaAgentV2):
                 self._needs_its_lock()
                 step_progression, step_metrics = await self._step_checkpoint_finish(step_metrics, agent_step_span, logged_step)
                 await self._checkpoint_messages(
-                    run_id=run_id,
+                    run_id=run_id if not was_stopped or await self._the_run_is_there(run_id) else None,  # it can be deleted, too
                     step_id=step_id,
                     new_messages=input_messages_to_persist + new_messages,
                     in_context_messages=messages,  # update the in-context messages
                 )
+                if was_stopped:
+                    self.should_continue = False
+                    self.stop_reason = LettaStopReason(stop_reason=StopReasonType.cancelled.value)
 
             # v0.16.32: emit security-flag events for THIS step before the
             # token/step branch point — covers both adapter modes (the teaching-app consumer

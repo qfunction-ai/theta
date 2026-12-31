@@ -6,6 +6,7 @@ import gzip
 import httpx
 import pytest
 
+from letta.errors import LLMServerError
 from letta.llm_api import http_clients
 
 
@@ -88,6 +89,18 @@ def test_the_same_holds_for_the_clients_of_the_other_kind(factory):
     assert asyncio.run(ask(gzip.compress(b"abc" * 1000))) == b"abc" * 1000
     with pytest.raises(http_clients.AnswerTooLargeError):
         asyncio.run(ask(packed))
+
+
+@pytest.mark.parametrize("packing", ["zstd", "br", "gzip, gzip", "deflate, br"])
+def test_a_packing_that_can_hold_any_size_is_refused(packing):
+    """One small piece of it can become gigabytes before anybody can count."""
+    transport, given = _a_server([b"x" * 1000] * 5, **{"content-encoding": packing})
+    asked = []
+    inner = transport.handler
+    transport.handler = lambda request: asked.append(request.headers["accept-encoding"]) or inner(request)
+    with pytest.raises(LLMServerError, match="nobody asked for"), http_clients.provider_sync_httpx_client(transport=transport) as client:
+        client.get("http://a-model/v1")
+    assert not given and asked == ["gzip, deflate"]
 
 
 def test_what_fits_comes_whole():

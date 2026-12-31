@@ -5789,8 +5789,14 @@ def a_real_redis(the_vllm_world, monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "redis_host", "127.0.0.1")
     monkeypatch.setattr(settings, "redis_port", the_port)
     monkeypatch.setattr(redis_client, "_client_instance", None)
+
+    def _end():
+        the_process[0].terminate()
+        the_process[0].wait()
+
+    _start_again.ends = _end
     yield _start_again
-    the_process[0].terminate()
+    _end()
 
 
 def _cancel_the_agent(the_world, the_agent):
@@ -5853,3 +5859,62 @@ def test_an_answer_without_an_end_fails_and_harms_nobody(the_vllm_world, monkeyp
     the_status, the_seen, the_fields = _the_vllm_fields_of_a_turn(the_vllm_world, the_agent, "native plain" if the_pieces == 1 else "native stream")
     assert the_seen.count("x") < 220_000 and len(the_fields) == 1, "it read on, or asked again"
     assert [a_row.status for a_row in _the_run_row(the_agent)][0] == "failed"
+
+
+def _an_allowed_call_that_runs(the_world, monkeypatch, the_agent, the_seconds=2):
+    """Its yes, the starts of the call, the request that waits for its result, and the run."""
+    import asyncio
+
+    from letta.services.tool_executor.core_tool_executor import LettaCoreToolExecutor
+
+    the_yes, _ = _it_waits(the_world, the_agent, None, "an approval")
+    the_starts, the_real_one = [], LettaCoreToolExecutor.execute
+
+    async def _slowly(self, *args, **more):
+        the_starts.append(1)
+        await asyncio.sleep(the_seconds)
+        return await the_real_one(self, *args, **more)
+
+    monkeypatch.setattr(LettaCoreToolExecutor, "execute", _slowly)
+    _STATE.answers = [{"text": "one"}, {"text": "two"}, {"text": "three"}]
+    the_turn = _in_the_background(lambda: _answer_it(the_world, the_agent, None, the_yes))
+    while not the_starts:
+        time.sleep(0.05)
+    (the_run,) = [a_row for a_row in _the_run_row(the_agent) if a_row.status in ("created", "running")]
+    return the_yes, the_starts, the_turn, the_run
+
+
+@pytest.mark.parametrize("how", ["revoked", "deleted"])
+def test_a_call_that_ran_answers_its_question_whatever_became_of_the_run(the_vllm_world, monkeypatch, how):
+    """Nobody stopped the run by its name, so nobody closed the question. The run has the result, and stores it."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_yes, the_starts, the_turn, the_run = _an_allowed_call_that_runs(the_vllm_world, monkeypatch, the_agent)
+    if how == "revoked":
+        _the_app_is(the_vllm_world["app_id"], "revoked")
+    else:
+        assert _the_call(the_vllm_world, "DELETE", f"/v1/runs/{the_run.id}").status_code == 200
+    try:
+        the_turn.result(20)
+    finally:
+        _the_app_is(the_vllm_world["app_id"], "active")
+    assert _answer_it(the_vllm_world, the_agent, None, the_yes).status_code != 200 or len(the_starts) == 1
+    assert len(the_starts) == 1, "the call ran twice"
+    _STATE.requests = []
+    assert _send(the_vllm_world, "agent plain", the_agent, None, "go on")[0] == 200
+    _every_call_has_one_result(_STATE.requests[-1])
+
+
+@pytest.mark.parametrize("how", ["the agent's cancel", "the run's abort"])
+@pytest.mark.parametrize("when", ["Redis is away", "Redis started again"])
+def test_a_stop_counts_without_the_locks_too(the_vllm_world, a_real_redis, monkeypatch, how, when):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_yes, the_starts, the_turn, the_run = _an_allowed_call_that_runs(the_vllm_world, monkeypatch, the_agent, 4)
+    a_real_redis() if when == "Redis started again" else a_real_redis.ends()
+    _stop(the_vllm_world, how, the_run)
+    if when == "Redis started again":
+        assert _answer_it(the_vllm_world, the_agent, None, the_yes).status_code in (400, 409)
+    the_turn.result(30)
+    a_real_redis()
+    assert [a_row.status for a_row in _the_run_row(the_agent) if a_row.id == the_run.id] == ["cancelled"]
+    assert _answer_it(the_vllm_world, the_agent, None, the_yes).status_code != 200 or len(the_starts) == 1
+    assert len(the_starts) == 1, "the call ran twice"

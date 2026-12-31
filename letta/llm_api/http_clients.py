@@ -8,7 +8,7 @@ directly."""
 
 from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 
-from letta.errors import LLMServerError
+from letta.errors import LLMServerError, in_our_own_words
 from letta.log import get_logger
 
 logger = get_logger(__name__)
@@ -46,15 +46,30 @@ class _Counted:
         return self._counted(self._decoder.flush())
 
 
+# A piece of 64 KB in one of these is at most 66 MB. In others, such as zstd, it can be any number of gigabytes, before anybody could count
+_PACKED = ("gzip", "deflate")
+
+
+def _ask_for_these(request) -> None:
+    request.headers["accept-encoding"] = ", ".join(_PACKED)
+
+
 def _count(response) -> None:
+    if response.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity", *_PACKED):
+        raise in_our_own_words(LLMServerError("The model server packed its answer in a way that nobody asked for."))
     response._decoder = _Counted(response._get_content_decoder())
+
+
+async def _ask_for_these_async(request) -> None:
+    _ask_for_these(request)
 
 
 async def _count_async(response) -> None:
     _count(response)
 
 
-_SYNC, _ASYNC = {"response": [_count]}, {"response": [_count_async]}
+_SYNC = {"request": [_ask_for_these], "response": [_count]}
+_ASYNC = {"request": [_ask_for_these_async], "response": [_count_async]}
 
 
 def provider_sync_http_client(**kwargs):

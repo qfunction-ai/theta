@@ -4,7 +4,7 @@ from typing import List, Literal, Optional
 from letta.data_sources.redis_client import get_redis_client
 from letta.helpers.datetime_helpers import get_utc_time
 from letta.llm_api.open_requests import stop_the_requests_of
-from letta.log import get_logger
+from letta.log import describe_error, get_logger
 from letta.log_context import update_log_context
 from letta.orm.errors import NoResultFound
 from letta.orm.run import Run as RunModel
@@ -686,11 +686,21 @@ class RunManager:
         """A run that works on the answer to an approval stores it together with the tool's result. Until then the chat ends with the question.
 
         If it stayed there, a second yes would run the same call again. This happens while the run still has the conversation, so nobody
-        can answer in between, and the run can store nothing meanwhile.
+        can answer in between, and the run can store nothing meanwhile. If it isn't done here, the run does it when it notices the stop.
         """
         key, own = run.conversation_id or run.agent_id, (run.metadata or {}).get("conversation_lock_token")
-        if not own or await (await get_redis_client()).the_holder_of(key) != own:
-            return  # it's over, or somebody else goes on with the chat
+        if not own:
+            return
+        try:
+            redis_client = await get_redis_client()
+            holder = await redis_client.the_holder_of(key)
+            if holder is None:  # a Redis that started again has forgotten it
+                await redis_client.acquire_conversation_lock(conversation_id=key, token=own, otid_hash=None)
+            elif holder != own:
+                return  # somebody else goes on with the chat
+        except Exception as e:  # the stop itself counts also without Redis
+            logger.warning(f"The question that a stopped run answers couldn't be closed: {describe_error(e)}")
+            return
         agent_state = await self.agent_manager.get_agent_by_id_async(agent_id=run.agent_id, actor=actor)
         messages = await self._the_chat(agent_state, run.conversation_id, actor)
         if not messages or not messages[-1].is_approval_request() or messages[-1].run_id in (None, run.id):
@@ -733,7 +743,11 @@ class RunManager:
         # The turn that runs writes its own messages, and nothing is written for it here ...
         run = await self.stop_run(run, actor, attribution)
         # ... unless its question to somebody outside stands in the chat already: between that and the end of the run, or after a crash
-        waited = await self.stop_a_wait(run.agent_id, run.conversation_id, actor, attribution, run_id=run_id)
+        try:
+            waited = await self.stop_a_wait(run.agent_id, run.conversation_id, actor, attribution, run_id=run_id)
+        except Exception as e:  # such as Redis being away: the run is stopped, and that's what was asked for
+            logger.warning(f"After a stop, nobody could look for an open question: {describe_error(e)}")
+            waited = None
         return waited is not None or run.status == RunStatus.cancelled
 
     async def stop_a_wait(

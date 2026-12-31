@@ -2146,7 +2146,13 @@ async def cancel_message(
         results[run_id] = "cancelled" if is_cancelled else "failed"
         logger.info(f"Run {run_id} is {'cancelled' if is_cancelled else 'not cancelled: it had ended'}")
     if all_of_them:  # and the agent's own chat can wait for somebody, with no run at all
-        waited = await server.run_manager.stop_a_wait(agent_id, None, actor, headers.attribution)
+        try:
+            waited = await server.run_manager.stop_a_wait(agent_id, None, actor, headers.attribution)
+        except Exception as e:
+            if not results:
+                raise
+            logger.warning(f"After a stop, nobody could look whether the agent's own chat waits: {describe_error(e)}")
+            waited = None
         if waited is not None:
             results[waited.id] = "cancelled"
         if not results:
