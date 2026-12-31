@@ -414,8 +414,9 @@ tool ends with an error.
 ## Uploaded files
 
 `markitdown` 0.1.10 reads PDFs now, and each file in a process of its own. That
-process gets none of the server's passwords and keys. It isn't a sandbox: it runs as
-the same user as the server. It has limits:
+process gets none of the server's passwords and keys. With `deploy/compose.yaml` it runs
+in the container for tools. A server without that container runs it next to itself, as the
+same user, and then it isn't a sandbox. It has limits:
 
 - `LETTA_FILE_PARSER_MEMORY_MB`, 2048 by default (on Linux),
 - `LETTA_FILE_PARSER_SECONDS`, 300 by default,

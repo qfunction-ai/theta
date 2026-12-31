@@ -1,5 +1,5 @@
 # One vLLM server shared by several products, behind an encrypting proxy with one key per product.
-# NOT YET RUN WITH A GPU: only with a stand-in for vLLM. Replace every PIN_ME value before use.
+# Replace every PIN_ME value before use.
 #
 #   product servers ──TLS, own key──> vllm-proxy ──(internal network, vLLM's key)──> vllm
 #

@@ -4,7 +4,7 @@ The proxy gives each product its own key and its own limits, encrypts the traffi
 lets through three requests only: `GET /v1/models`, `POST /v1/chat/completions` and `POST /tokenize`, which
 counts the tokens of a text. It needs nginx 1.30.9, vLLM 0.35.0 and Docker 28, or newer ones.
 
-**So far it has run with a stand-in for vLLM only, not with a graphics card.**
+We tested it with vLLM 0.36.0 on one graphics card with 32 GB (NVIDIA RTX PRO 4500), one model at a time and up to 16 requests at once.
 
 ## Set it up
 
