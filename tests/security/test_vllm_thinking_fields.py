@@ -96,3 +96,18 @@ def test_the_start_log_finds_a_typing_mistake(monkeypatch):
     assert "LISTS NO MODEL" in a_mistake and "gpt-os-20b" in a_mistake and "LISTS NO MODEL" not in a_good_one
     # the server wasn't there to ask
     assert not any("LISTS NO MODEL" in a_line for a_line in vllm_fields.start_lines(set()))
+
+
+def test_the_cache_of_vllm_is_shared_with_nobody(monkeypatch):
+    """The time of an answer would tell what others asked: each organization of each server has a salt of its own."""
+    from letta.settings import settings
+
+    def the_salt(the_key, the_organization):
+        monkeypatch.setattr(type(settings), "resolved_encryption_key", lambda self: (the_key, "a test"))
+        return vllm_fields.the_salt_for(_the_config(), the_organization).get("cache_salt")
+
+    the_salts = [the_salt(a_key, an_organization) for a_key in ("key-1", "key-2") for an_organization in ("org-1", "org-2")]
+    assert all(the_salts) and len(set(the_salts)) == 4
+    assert the_salt("key-1", "org-1") == the_salts[0], "the next request finds nothing in the cache"
+    assert not any("key-" in a_salt or "org-" in a_salt for a_salt in the_salts)
+    assert the_salt("key-1", None) is None and the_salt(None, "org-1") is None  # without a secret, anybody could make it

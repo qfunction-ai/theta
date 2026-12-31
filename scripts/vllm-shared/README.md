@@ -95,6 +95,14 @@ wrong the reload is refused and the proxy keeps its current setup.
 - **vLLM stopped or replaced:** nothing to do. The proxy answers 503 until vLLM is back. Its health check only says
   that the proxy itself runs.
 
+## What a product can find out about another one
+
+vLLM answers sooner if it knows the beginning of a prompt from an earlier request. From the time of an answer, a product
+could tell whether somebody asked the same before. From 0.16.46 on, Theta sends vLLM a secret of its own with each request
+(`cache_salt`), so that nobody finds anything of another organization there. A product that asks vLLM without Theta has
+to send one itself. If you don't know whether it does, add `--no-enable-prefix-caching` to vLLM's settings: long chats
+then take longer.
+
 ## What the log holds
 
 The product's name, the caller's address, the path, the status, the time and the sizes. A path that isn't one of the three is not shown. Never keys, query strings or message text.

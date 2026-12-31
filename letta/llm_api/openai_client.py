@@ -882,6 +882,7 @@ class OpenAIClient(LLMClientBase):
             extra = request_data.setdefault("extra_body", {})
             extra.pop("chat_template_args", None)  # vLLM ignores this key; send only kwargs
             extra.update(vllm_fields.the_fields_for(llm_config))
+            extra.update(vllm_fields.the_salt_for(llm_config, getattr(self.actor, "organization_id", None)))
 
         # Add OpenRouter reasoning configuration via extra_body
         if is_openrouter and llm_config.enable_reasoner:

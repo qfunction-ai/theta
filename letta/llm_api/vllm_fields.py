@@ -1,9 +1,11 @@
-"""The optional fields of a vLLM request: the thinking switch and the level.
+"""The optional fields of a vLLM request: the thinking switch, the level, and the salt of the cache.
 
 Nobody else writes one of them. This file decides which of them a request gets,
 and what happens when the server refuses one.
 """
 
+import hashlib
+import hmac
 import re
 import time
 from typing import Any, Dict, Iterable, List, Optional, Set
@@ -12,10 +14,12 @@ import openai
 
 from letta.llm_api.error_utils import is_context_window_overflow_message
 from letta.schemas.llm_config import LLMConfig
-from letta.settings import model_settings
+from letta.settings import model_settings, settings
 
 SWITCH = "chat_template_kwargs"
 LEVEL = "reasoning_effort"
+SALT = "cache_salt"
+FIELDS = (SWITCH, LEVEL, SALT)
 
 
 def is_listed(the_model: str, the_setting: str) -> bool:
@@ -47,8 +51,20 @@ def the_fields_for(llm_config: LLMConfig) -> Dict[str, Any]:
     return {a_field: a_value for a_field, a_value in the_fields.items() if not REFUSALS.has(llm_config, a_field, a_value)}
 
 
+def the_salt_for(llm_config: LLMConfig, organization_id: Optional[str]) -> Dict[str, str]:
+    """vLLM answers faster if it knows the beginning of a prompt already, so the time tells whether somebody asked the same before.
+
+    With a salt, it only finds what came with the same one: from this organization of this server. Nobody else can make it.
+    """
+    the_key = settings.resolved_encryption_key()[0]
+    if not the_key or not organization_id:
+        return {}
+    the_salt = hmac.new(the_key.encode(), f"theta: the cache of vLLM: {organization_id}".encode(), hashlib.sha256).hexdigest()
+    return {} if REFUSALS.has(llm_config, SALT, the_salt) else {SALT: the_salt}
+
+
 # What vLLM says about a field without its name.
-THE_KNOWN_TEXTS = {SWITCH: ("chat_template is not supported for Mistral tokenizers",), LEVEL: ()}
+THE_KNOWN_TEXTS = {SWITCH: ("chat_template is not supported for Mistral tokenizers",), LEVEL: (), SALT: ()}
 
 
 def the_refusal_is_about(the_text: str, the_field: str) -> bool:
@@ -61,7 +77,7 @@ def the_refusal_is_about(the_text: str, the_field: str) -> bool:
     return re.search(rf"(?<![\w-]){re.escape(the_field)}(?![\w-])", the_text) is not None
 
 
-def the_refused_field(the_text: str, the_fields: Iterable[str] = (SWITCH, LEVEL)) -> Optional[str]:
+def the_refused_field(the_text: str, the_fields: Iterable[str] = FIELDS) -> Optional[str]:
     """Which of the fields a 400 with this text is about."""
     # that error can quote the chat, and with it any name
     if is_context_window_overflow_message(the_text):
@@ -117,7 +133,7 @@ class Attempt:
         if self._llm_config.model_endpoint_type != "vllm" or not isinstance(the_error, openai.BadRequestError):
             return None
         the_extra = self.request_data.get("extra_body") or {}
-        return the_refused_field(str(the_error), [a_field for a_field in (SWITCH, LEVEL) if a_field in the_extra])
+        return the_refused_field(str(the_error), [a_field for a_field in FIELDS if a_field in the_extra])
 
     def leave_out_the_refused_field_or_raise(self, the_error: Exception) -> None:
         the_field = self._the_refused_field(the_error)

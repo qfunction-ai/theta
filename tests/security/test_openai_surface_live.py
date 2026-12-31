@@ -3581,6 +3581,18 @@ def test_a_refused_field_is_left_out_and_remembered(the_vllm_world, the_route, t
     assert _the_vllm_fields_of_a_turn(the_vllm_world, another)[2][0][1] == "low"
 
 
+@pytest.mark.parametrize("is_refused", [False, True])
+def test_each_request_to_vllm_has_the_salt_of_its_organization(the_vllm_world, is_refused):
+    the_agent = _a_vllm_agent(the_vllm_world)
+    _STATE.refuses = {"cache_salt": "Extra inputs are not permitted: cache_salt"} if is_refused else {}
+    the_salts = []
+    for the_text in ("hello", "and now?"):
+        the_status, the_seen, _ = _the_vllm_fields_of_a_turn(the_vllm_world, the_agent, the_text=the_text)
+        assert the_status == 200, the_seen[:300]
+        the_salts += [a_request.get("cache_salt") for a_request in _STATE.requests]
+    assert len(the_salts[0]) == 64 and set(the_salts[1:]) == ({None} if is_refused else {the_salts[0]}), the_salts
+
+
 def _a_failure(the_status, the_text):
     return the_status, json.dumps({"error": {"message": the_text, "type": "x"}}).encode()
 
