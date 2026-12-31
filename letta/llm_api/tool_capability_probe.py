@@ -17,6 +17,7 @@ import httpx
 import openai
 
 from letta.llm_api import vllm_fields
+from letta.llm_api.http_clients import provider_async_httpx_client
 from letta.llm_api.open_requests import Stoppable
 from letta.llm_api.key_binding import PLACEHOLDER_KEY, KeyBindingRefused, resolve_api_key
 from letta.log import describe_error, get_logger
@@ -162,7 +163,7 @@ class ToolCapabilityCache:
         the_model = f"{llm_config.model} at {_display_url_or(llm_config.model_endpoint or '')}"
         try:
             # httpx only limits the time between two pieces
-            async with asyncio.timeout(self.CHECK_SECONDS), httpx.AsyncClient(timeout=self.CHECK_SECONDS, follow_redirects=False) as client:
+            async with asyncio.timeout(self.CHECK_SECONDS), provider_async_httpx_client(timeout=self.CHECK_SECONDS) as client:
                 if llm_config.model_endpoint_type == "ollama":
                     supports_native = await self._ask_ollama(client, llm_config)
                 else:

@@ -10,7 +10,7 @@ from letta.errors import ErrorCode, LLMAuthenticationError, LLMPermissionDeniedE
 from letta.log import get_logger
 
 logger = get_logger(__name__)
-from letta.llm_api.http_clients import provider_async_http_client
+from letta.llm_api.http_clients import provider_async_http_client, provider_async_httpx_client
 from letta.schemas.embedding_config import EmbeddingConfig
 from letta.schemas.enums import ProviderCategory, ProviderType
 from letta.schemas.llm_config import LLMConfig
@@ -89,7 +89,7 @@ class AzureProvider(Provider):
 
         try:
             timeout = httpx.Timeout(15.0, connect=10.0)
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as http_client:
+            async with provider_async_httpx_client(timeout=timeout) as http_client:
                 response = await http_client.get(url, headers=headers)
                 response.raise_for_status()
         except httpx.TimeoutException as e:
@@ -137,7 +137,7 @@ class AzureProvider(Provider):
         try:
             # Azure API can be slow (8+ seconds), use a generous timeout
             timeout = httpx.Timeout(15.0, connect=10.0)
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as http_client:
+            async with provider_async_httpx_client(timeout=timeout) as http_client:
                 response = await http_client.get(url, headers=headers)
                 response.raise_for_status()
         except httpx.TimeoutException as e:

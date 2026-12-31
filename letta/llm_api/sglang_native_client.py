@@ -7,8 +7,7 @@ Returns token IDs and per-token logprobs essential for multi-turn RL training.
 
 from typing import Any, Dict, List, Optional
 
-import httpx
-
+from letta.llm_api.http_clients import provider_async_httpx_client
 from letta.log import get_logger
 
 logger = get_logger(__name__)
@@ -65,7 +64,7 @@ class SGLangNativeClient:
             "return_logprob": return_logprob,
         }
 
-        async with httpx.AsyncClient(timeout=300.0, follow_redirects=False) as client:
+        async with provider_async_httpx_client(timeout=300.0) as client:
             response = await client.post(
                 f"{self.base_url}/generate",
                 json=payload,
@@ -77,7 +76,7 @@ class SGLangNativeClient:
     async def health_check(self) -> bool:
         """Check if the SGLang server is healthy."""
         try:
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+            async with provider_async_httpx_client(timeout=10.0) as client:
                 response = await client.get(f"{self.base_url}/health")
                 return response.status_code == 200
         except Exception:

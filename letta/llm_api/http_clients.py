@@ -8,29 +8,77 @@ directly."""
 
 from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 
+from letta.errors import LLMServerError
+from letta.log import get_logger
+
+logger = get_logger(__name__)
+
+# An app can name a model server of its own. Without a limit, its answer could fill the memory that all others need too
+MOST_OF_AN_ANSWER = 64 << 20
+
+
+class AnswerTooLargeError(LLMServerError):
+    the_text_is_our_own = True
+
+    def __init__(self):
+        super().__init__(f"The answer of the model server is larger than {MOST_OF_AN_ANSWER >> 20} MB, so the connection was closed.")
+
+
+class _Counted:
+    """Stands in for the decoder of a response. What counts is the text after the unpacking: a small packed one can become very large."""
+
+    def __init__(self, decoder):
+        self._decoder, self._left = decoder, MOST_OF_AN_ANSWER
+
+    def _counted(self, data: bytes) -> bytes:
+        self._left -= len(data)
+        if self._left < 0:
+            logger.warning(
+                "The answer of a model server is larger than %d MB. It was cut off, and the request failed.", MOST_OF_AN_ANSWER >> 20
+            )
+            raise AnswerTooLargeError()
+        return data
+
+    def decode(self, data: bytes) -> bytes:
+        return self._counted(self._decoder.decode(data))
+
+    def flush(self) -> bytes:
+        return self._counted(self._decoder.flush())
+
+
+def _count(response) -> None:
+    response._decoder = _Counted(response._get_content_decoder())
+
+
+async def _count_async(response) -> None:
+    _count(response)
+
+
+_SYNC, _ASYNC = {"response": [_count]}, {"response": [_count_async]}
+
 
 def provider_sync_http_client(**kwargs):
     """The sync client for the OpenAI-family SDKs."""
-    return DefaultHttpxClient(follow_redirects=False, **kwargs)
+    return DefaultHttpxClient(follow_redirects=False, event_hooks=_SYNC, **kwargs)
 
 
 def provider_async_http_client(**kwargs):
     """The async client for the OpenAI-family SDKs."""
-    return DefaultAsyncHttpxClient(follow_redirects=False, **kwargs)
+    return DefaultAsyncHttpxClient(follow_redirects=False, event_hooks=_ASYNC, **kwargs)
 
 
 def provider_sync_httpx_client(**kwargs):
     """The sync httpx client for SDKs that take one directly."""
     import httpx
 
-    return httpx.Client(follow_redirects=False, **kwargs)
+    return httpx.Client(follow_redirects=False, event_hooks=_SYNC, **kwargs)
 
 
 def provider_async_httpx_client(**kwargs):
     """The async httpx client for SDKs that take one directly."""
     import httpx
 
-    return httpx.AsyncClient(follow_redirects=False, **kwargs)
+    return httpx.AsyncClient(follow_redirects=False, event_hooks=_ASYNC, **kwargs)
 
 
 def _transport_kwargs(timeout=None, limits=None):
@@ -51,14 +99,14 @@ def provider_sync_anthropic_client(timeout=None, limits=None):
     defaults while turning redirects off."""
     from anthropic import DefaultHttpxClient
 
-    return DefaultHttpxClient(follow_redirects=False, **_transport_kwargs(timeout, limits))
+    return DefaultHttpxClient(follow_redirects=False, event_hooks=_SYNC, **_transport_kwargs(timeout, limits))
 
 
 def provider_async_anthropic_client(timeout=None, limits=None):
     """The async client for the Anthropic SDK family (same reasoning)."""
     from anthropic import DefaultAsyncHttpxClient
 
-    return DefaultAsyncHttpxClient(follow_redirects=False, **_transport_kwargs(timeout, limits))
+    return DefaultAsyncHttpxClient(follow_redirects=False, event_hooks=_ASYNC, **_transport_kwargs(timeout, limits))
 
 
 def provider_async_mistral_client():
@@ -71,4 +119,4 @@ def provider_async_mistral_client():
     exception types, so the client must be an httpx2 one."""
     import httpx2
 
-    return httpx2.AsyncClient(follow_redirects=False)
+    return httpx2.AsyncClient(follow_redirects=False, event_hooks=_ASYNC)

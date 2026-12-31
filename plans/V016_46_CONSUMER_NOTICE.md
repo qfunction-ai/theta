@@ -181,6 +181,9 @@ request that timed out was sent again while the model still worked on the first.
   have worked on the request already. An app that repeats a turn after such an
   error should know that tools may have run in it.
 
+**The size of an answer has a limit, too:** after 64 MB, Theta closes the connection to the model server, and the request fails. No model
+writes that much. An app can name a model server of its own, and without a limit its answer could fill the memory that everybody needs.
+
 Cloud providers keep their own limits, also those that speak OpenAI's language,
 such as Mistral and Cerebras.
 

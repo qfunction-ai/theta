@@ -5840,3 +5840,15 @@ def test_a_turn_stores_nothing_after_another_one_took_the_conversation(the_vllm_
     assert _send(the_vllm_world, the_way, the_agent, the_conversation, "and now?")[0] == 200
     the_context = json.dumps(_STATE.requests[-1]["messages"])
     assert ("the second one" in the_context) == (the_second[0] == 200), "a turn that counted is gone"
+
+
+@pytest.mark.parametrize("the_pieces", [1, 3000])
+def test_an_answer_without_an_end_fails_and_harms_nobody(the_vllm_world, monkeypatch, the_pieces):
+    from letta.llm_api import http_clients
+
+    the_agent = _a_vllm_agent(the_vllm_world)
+    monkeypatch.setattr(http_clients, "MOST_OF_AN_ANSWER", 200_000)
+    _STATE.answers = [{"text": "x" * 300_000, "pieces": the_pieces}] * 3
+    the_status, the_seen, the_fields = _the_vllm_fields_of_a_turn(the_vllm_world, the_agent, "native plain" if the_pieces == 1 else "native stream")
+    assert the_seen.count("x") < 220_000 and len(the_fields) == 1, "it read on, or asked again"
+    assert [a_row.status for a_row in _the_run_row(the_agent)][0] == "failed"
