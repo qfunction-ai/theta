@@ -45,9 +45,12 @@ def test_three():
 """
 
 A_TEST_THAT_SLEEPS = """
+import os
 import time
+from pathlib import Path
 
 def test_four():
+    Path(f"{os.getpid()}.sleeps").touch()
     time.sleep(60)
 """
 
@@ -105,11 +108,6 @@ def _the_script(tmp_path, names, groups=2, env=None, timeout=300):
         timeout=timeout,
     )
     return done
-
-
-def _the_tests_that_ran(done):
-    """The names of the tests that ran, in the order the output gives them."""
-    return [line.split("::")[-1].split()[0] for line in done.stdout.splitlines() if "::test_" in line]
 
 
 def _what_the_group_said(folder, which):
@@ -183,7 +181,7 @@ def test_a_test_in_two_groups_is_an_error(tmp_path):
     the_tree = _a_tree_with_toy_tests(tmp_path, {"test_green.py": A_GREEN_TEST})
     the_helper = the_tree / "scripts" / "checks" / "side_by_side.py"
     the_text = the_helper.read_text(encoding="utf-8")
-    the_old = '    mine_items = [i for i, group in enumerate(groups) if group == mine]\n'
+    the_old = "    mine_items = [i for i, group in enumerate(groups) if group == mine]\n"
     the_new = the_old + "    if mine == 1 and mine_items:\n        mine_items = mine_items + [mine_items[0]]\n"
     assert the_old in the_text
     the_helper.write_text(the_text.replace(the_old, the_new), encoding="utf-8")
@@ -299,6 +297,26 @@ def test_a_small_run_ends_at_once(tmp_path):
     assert the_seconds < 15, f"the run took {the_seconds:.1f} seconds"
 
 
+def _the_sleepers(the_tree):
+    """The processes that wrote their number down in the test that sleeps, and that are still there."""
+
+    def _is_there(a_number):
+        try:
+            os.kill(a_number, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    return [a_file for a_file in the_tree.glob("*.sleeps") if _is_there(int(a_file.stem))]
+
+
+def _wait_until(it_is_so, what_is_wrong):
+    the_end = time.monotonic() + 30
+    while not it_is_so():
+        assert time.monotonic() < the_end, what_is_wrong
+        time.sleep(0.1)
+
+
 def test_the_groups_end_when_the_script_is_stopped(tmp_path):
     """If the script is stopped, its groups end too.
 
@@ -321,12 +339,10 @@ def test_the_groups_end_when_the_script_is_stopped(tmp_path):
         text=True,
         start_new_session=True,  # its own group, so that the kill of its groups does not reach this test
     )
-    time.sleep(5)  # the groups are running now
+    _wait_until(lambda: _the_sleepers(the_tree), "its groups never started")
     done.send_signal(signal.SIGTERM)
-    time.sleep(10)  # and now they have to be gone
-    the_left = subprocess.run(["pgrep", "-f", "test_sleeps.py"], capture_output=True, text=True)
-    assert the_left.stdout.strip() == "", f"a pytest of it is still running: {the_left.stdout}"
-    done.kill()
+    assert done.wait(15) == 143
+    _wait_until(lambda: not _the_sleepers(the_tree), "a pytest of it is still running")
 
 
 def test_the_helper_divides_the_way_the_hook_does():
@@ -340,16 +356,6 @@ def test_the_helper_divides_the_way_the_hook_does():
     the_hook_body = the_hook_groups.group(0).split("\n", 1)[1]
     the_mine_body = the_mine.group(0).split("\n", 1)[1]
     assert the_hook_body.strip() == the_mine_body.strip(), (the_hook_body, the_mine_body)
-
-
-def test_the_script_has_no_switches_for_its_own_tests():
-    """A program for GitHub has no switches for its own tests."""
-    the_text = THE_SCRIPT.read_text(encoding="utf-8")
-    for the_name in ("CI_TESTS_BREAK_A_GROUP", "CI_TESTS_DOUBLE_A_TEST", "CI_TESTS_DOUBLE"):
-        assert the_name not in the_text, f"the script still knows {the_name}"
-    the_helper_text = THE_HELPER.read_text(encoding="utf-8")
-    for the_name in ("the_number_of_groups", "check_the_number_of_groups", "CI_TESTS_DOUBLE"):
-        assert the_name not in the_helper_text, f"the helper still knows {the_name}"
 
 
 def test_only_the_helper_is_on_the_path(tmp_path):

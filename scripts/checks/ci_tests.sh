@@ -62,26 +62,23 @@ THE_RECORDS="${CI_TESTS_RECORDS:-${WORK}/records}"
 mkdir -p "${THE_RECORDS}"
 # The helper travels with the run: only this one file is on the path, so that no other program of scripts/checks can be imported by a test.
 cp "${HERE}/side_by_side.py" "${WORK}/side_by_side.py"
-# The watcher looks for this file: it is how the watcher knows that the script is still there.
+# As long as this file is there, the script runs.
 touch "${WORK}/running"
 
-# The groups are killed with the script: if the script is stopped, its groups end too. The whole process group of a group goes
-# down, so that a pytest of it does not stay behind.
-GROUPS_PID=""
+# If the script is stopped, its groups end too. Each of them is a process group of its own, so that what a pytest started goes as well.
+# A group that has ended takes its number along: it can belong to another program by then.
+WATCHER=""
 stop_the_groups() {
   rm -f "${WORK}/running"
-  if [ -n "${GROUPS_PID}" ]; then kill "${GROUPS_PID}" 2>/dev/null || true; fi
-  # Each group wrote down the number of its command; that command is the leader of its own group.
+  if [ -n "${WATCHER}" ]; then kill "${WATCHER}" 2>/dev/null || true; fi
   for PID_FILE in "${WORK}"/*.pid; do
-    [ -f "${PID_FILE}" ] || continue
-    THE_COMMAND="$(cat "${PID_FILE}" 2>/dev/null)"
-    [ -n "${THE_COMMAND}" ] || continue
-    kill -- "-${THE_COMMAND}" 2>/dev/null || kill "${THE_COMMAND}" 2>/dev/null || true
+    if [ -s "${PID_FILE}" ]; then kill -- "-$(cat "${PID_FILE}")" 2>/dev/null || true; fi
   done
-  for PID in ${GROUP_PIDS:-}; do kill "${PID}" 2>/dev/null || true; done
   rm -rf "${WORK}"
 }
-trap stop_the_groups EXIT INT TERM
+trap stop_the_groups EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Each group gets a folder of its own under the one that is set, so that two groups never share a folder.
 THE_DIR="${LETTA_TESTS_LETTA_DIR:-}"
@@ -93,27 +90,24 @@ for ((I = 0; I < HOW_MANY; I++)); do
   GROUP_DIR="${THE_DIR}/group-${I}"
   mkdir -p "${GROUP_DIR}"
   (
-    # The group is a process group of its own, so that the whole of it — the pytest and everything it starts — goes down with it.
-    # `set -m` gives the command that follows its own group, and its number is its own; the shell waits for it and keeps its code.
-    set -m
+    set -m  # the command below leads a process group of its own. With `exec` it wouldn't
     export CI_TESTS_GROUP="${I}"
     export CI_TESTS_GROUPS="${HOW_MANY}"
     export CI_TESTS_SAID="${THE_RECORDS}/${I}.json"
     export LETTA_TESTS_LETTA_DIR="${GROUP_DIR}"
     export PYTHONPATH="${WORK}${PYTHONPATH:+:${PYTHONPATH}}"
     "${PYTEST_COMMAND[@]}" "${FILES[@]}" -q --no-header -p no:cacheprovider -p side_by_side -rfEs &
-    THE_COMMAND=$!
-    echo "${THE_COMMAND}" > "${WORK}/${I}.pid"
-    wait "${THE_COMMAND}"
+    echo "$!" > "${WORK}/${I}.pid"
+    CODE=0
+    wait "$!" || CODE=$?
+    rm -f "${WORK}/${I}.pid"
+    exit "${CODE}"
   ) > "${WORK}/${I}.out" 2>&1 < /dev/null &
   GROUP_PIDS+=("$!")
 done
 
-# While it runs, a line at least every minute, so that nobody takes it for stuck. The line says how many groups are done.
-#
-# The watcher waits in short steps and looks whether the script is still there. A `sleep 60` would outlive the script: killing the
-# shell would not kill the sleep, and that one would hold the output open for a minute after the tests are done. The line comes
-# every minute, so the watcher counts the steps.
+# While it runs, a line every minute, so that nobody takes it for stuck. It waits in short steps: a `sleep 60` would outlive the script
+# and hold its output open.
 (
   STEPS=0
   while [ -e "${WORK}/running" ]; do
@@ -127,7 +121,6 @@ done
   done
 ) &
 WATCHER=$!
-GROUPS_PID="${WATCHER}"
 
 CODES=()
 for PID in "${GROUP_PIDS[@]}"; do
@@ -136,8 +129,6 @@ for PID in "${GROUP_PIDS[@]}"; do
   CODES+=("${ONE}")
 done
 rm -f "${WORK}/running"
-kill "${WATCHER}" 2>/dev/null || true
-GROUPS_PID=""
 
 for ((I = 0; I < HOW_MANY; I++)); do cat "${WORK}/${I}.out"; done
 python3 -I "${WORK}/side_by_side.py" "${THE_RECORDS}" "${CODES[@]}" || exit $?
