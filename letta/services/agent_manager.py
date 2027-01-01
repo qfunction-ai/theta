@@ -2102,8 +2102,9 @@ class AgentManager:
           3) Optionally rebuilding the system prompt with current memory blocks (for prefix caching optimization).
           4) Optionally adding default initial messages after the system message.
 
-        All non-system messages are soft-deleted so that GET /messages reflects
-        the reset. Rows are preserved (soft delete) for audit integrity.
+        All non-system messages of the agent's own chat are soft-deleted so that
+        GET /messages reflects the reset. Rows are preserved (soft delete) for
+        audit integrity. The conversations of the agent stay as they are.
 
         Args:
             agent_id (str): The ID of the agent whose messages will be reset.
@@ -2142,6 +2143,8 @@ class AgentManager:
                 sa.update(MessageModel)
                 .where(
                     MessageModel.agent_id == agent_id,
+                    # the agent's own chat only: its conversations are chats of their own, and they can belong to other users
+                    MessageModel.conversation_id.is_(None),
                     MessageModel.id != system_message_id,
                     MessageModel.is_deleted == False,
                 )

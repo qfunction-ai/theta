@@ -5773,6 +5773,22 @@ def test_the_audit_log_says_who_stopped_a_chat_that_waited(the_vllm_world):
     assert the_event.principal_id or the_event.actor_id
 
 
+def test_a_reset_of_the_agents_own_chat_leaves_its_conversations_alone(the_vllm_world):
+    """They can belong to other users. Without their system message, the next turn in each of them would fail."""
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_conversation = _a_conversation_with(the_vllm_world, the_agent)
+    assert _send(the_vllm_world, "conversation plain", the_agent, the_conversation, "the word is tulip")[0] == 200
+    assert _send(the_vllm_world, "agent plain", the_agent, None, "the word is rose")[0] == 200
+    _the_call(the_vllm_world, "PATCH", f"/v1/agents/{the_agent}/reset-messages", json={}).raise_for_status()
+    for the_way, the_chat, is_kept in (("conversation plain", the_conversation, True), ("agent plain", None, False)):
+        _STATE.requests = []
+        the_status, the_seen = _send(the_vllm_world, the_way, the_agent, the_chat, "which word?")
+        assert the_status == 200, the_seen[:300]
+        the_sent = _STATE.requests[-1]["messages"]
+        assert [a_message["role"] for a_message in the_sent][:1] == ["system"] and "which word?" in str(the_sent[-1])
+        assert ("tulip" in str(the_sent), "rose" in str(the_sent)) == (is_kept, False)
+
+
 # --- a stop counts, and only once -----------------------------------------------------------------
 
 
