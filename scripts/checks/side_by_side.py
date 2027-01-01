@@ -44,28 +44,6 @@ def groups_of(files, how_many):
     return result
 
 
-def the_number_of_groups(environ=None):
-    """How many groups run side by side.
-
-    The number of processors, at least 1 and at most 6. `CI_TESTS_AT_ONCE`
-    says another number from 1 to 16, and anything else is refused.
-    """
-    environ = environ if environ is not None else os.environ
-    if said := environ.get("CI_TESTS_AT_ONCE", "").strip():
-        if not said.isdigit() or not 1 <= int(said) <= 16:
-            raise ValueError(f"CI_TESTS_AT_ONCE has to be a number from 1 to 16, not {said!r}")
-        return int(said)
-    how_many = os.cpu_count() or 1
-    return max(1, min(6, how_many))
-
-
-def check_the_number_of_groups(how_many):
-    """The number of groups has to be at least 1, or nothing can run."""
-    if how_many < 1:
-        raise ValueError("the number of groups has to be at least 1")
-    return how_many
-
-
 # --- the pytest plugin ----------------------------------------------------------------------------
 
 
@@ -73,9 +51,6 @@ def pytest_collection_modifyitems(config, items):
     mine, how_many = int(os.environ["CI_TESTS_GROUP"]), int(os.environ["CI_TESTS_GROUPS"])
     groups = groups_of([item.nodeid.split("::")[0] for item in items], how_many)
     mine_items = [i for i, group in enumerate(groups) if group == mine]
-    if os.environ.get("CI_TESTS_DOUBLE") == "1" and mine_items:
-        # The fault the tests of the script need: this group runs a test that another group runs, too.
-        mine_items = mine_items + [mine_items[0]]
     config.ci_side_by_side = {
         "all": [item.nodeid for item in items],
         "mine": mine_items,

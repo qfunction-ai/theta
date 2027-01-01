@@ -14,8 +14,10 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -34,19 +36,31 @@ def test_two():
     assert False
 """
 
-A_TEST_THAT_DIES = """
-import os
-
-def test_three():
-    os._exit(1)
-"""
-
 A_TEST_THAT_IS_KILLED = """
 import os
 import signal
 
-def test_four():
+def test_three():
     os.kill(os.getpid(), signal.SIGKILL)
+"""
+
+A_TEST_THAT_SLEEPS = """
+import time
+
+def test_four():
+    time.sleep(60)
+"""
+
+# A pytest that ends at once for the first group, so that this group says
+# nothing. The script has no switch for it: the test brings its own pytest.
+A_PYTEST_THAT_ENDS_AT_ONCE = """
+import os
+import sys
+
+if os.environ.get("CI_TESTS_GROUP") == "0":
+    sys.exit(0)
+
+sys.argv = ["pytest", "--version"]
 """
 
 
@@ -133,15 +147,60 @@ def test_a_test_that_is_killed_is_not_a_pass(tmp_path):
 
 
 def test_a_group_that_says_nothing_is_an_error(tmp_path):
-    """A group that ends without saying what it ran: the run isn't complete."""
-    done = _the_script(tmp_path, {"test_green.py": A_GREEN_TEST}, groups=2, env={"CI_TESTS_BREAK_A_GROUP": "1"})
+    """A group that ends without saying what it ran: the run isn't complete.
+
+    The script has no switch for this. The test brings its own pytest,
+    which ends at once for the first group.
+    """
+    the_tree = _a_tree_with_toy_tests(tmp_path, {"test_green.py": A_GREEN_TEST})
+    the_pytest = the_tree / "pytest_that_ends.py"
+    the_pytest.write_text(A_PYTEST_THAT_ENDS_AT_ONCE, encoding="utf-8")
+    done = subprocess.run(
+        ["bash", "scripts/checks/ci_tests.sh", "host"],
+        cwd=the_tree,
+        env={
+            **os.environ,
+            "CI_TESTS_AT_ONCE": "2",
+            "CI_TESTS_RECORDS": str(tmp_path / "records"),
+            "LETTA_TESTS_LETTA_DIR": str(tmp_path / "letta-tests"),
+            "PYTEST": f"{sys.executable} {the_pytest}",
+        },
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
     assert done.returncode == 3, done.stdout + done.stderr
     assert "ended without saying what it ran" in done.stdout + done.stderr, done.stdout + done.stderr
 
 
 def test_a_test_in_two_groups_is_an_error(tmp_path):
-    """The groups have to add up: a test that two of them ran is an error."""
-    done = _the_script(tmp_path, {"test_green.py": A_GREEN_TEST}, groups=2, env={"CI_TESTS_DOUBLE_A_TEST": "1"})
+    """The groups have to add up: a test that two of them ran is an error.
+
+    The script has no switch for this either. The test changes its own
+    copy of the helper, so that its second group takes a test that the
+    first group has, too.
+    """
+    the_tree = _a_tree_with_toy_tests(tmp_path, {"test_green.py": A_GREEN_TEST})
+    the_helper = the_tree / "scripts" / "checks" / "side_by_side.py"
+    the_text = the_helper.read_text(encoding="utf-8")
+    the_old = '    mine_items = [i for i, group in enumerate(groups) if group == mine]\n'
+    the_new = the_old + "    if mine == 1 and mine_items:\n        mine_items = mine_items + [mine_items[0]]\n"
+    assert the_old in the_text
+    the_helper.write_text(the_text.replace(the_old, the_new), encoding="utf-8")
+    done = subprocess.run(
+        ["bash", "scripts/checks/ci_tests.sh", "host"],
+        cwd=the_tree,
+        env={
+            **os.environ,
+            "CI_TESTS_AT_ONCE": "2",
+            "CI_TESTS_RECORDS": str(tmp_path / "records"),
+            "LETTA_TESTS_LETTA_DIR": str(tmp_path / "letta-tests"),
+            "PYTEST": f"{sys.executable} -m pytest",
+        },
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
     assert done.returncode == 3, done.stdout + done.stderr
     assert "don't add up" in done.stdout + done.stderr, done.stdout + done.stderr
 
@@ -151,16 +210,16 @@ def test_no_tests_at_all_is_refused(tmp_path):
     the_tree = _a_tree_with_toy_tests(tmp_path, {})
     for the_file in (the_tree / "tests" / "runner" / "test_runner_client.py", the_tree / "tests" / "test_v041_toy.py"):
         the_file.unlink()
-    the_env = {
-        **os.environ,
-        "CI_TESTS_AT_ONCE": "2",
-        "LETTA_TESTS_LETTA_DIR": str(tmp_path / "letta-tests"),
-        "PYTEST": f"{sys.executable} -m pytest",
-    }
     done = subprocess.run(
         ["bash", "scripts/checks/ci_tests.sh", "host"],
         cwd=the_tree,
-        env=the_env,
+        env={
+            **os.environ,
+            "CI_TESTS_AT_ONCE": "2",
+            "CI_TESTS_RECORDS": str(tmp_path / "records"),
+            "LETTA_TESTS_LETTA_DIR": str(tmp_path / "letta-tests"),
+            "PYTEST": f"{sys.executable} -m pytest",
+        },
         capture_output=True,
         text=True,
         timeout=300,
@@ -225,11 +284,53 @@ def test_each_group_gets_a_folder_of_its_own(tmp_path):
     assert the_groups == ["group-0", "group-1"], the_groups
 
 
+def test_a_small_run_ends_at_once(tmp_path):
+    """A small run does not wait for the minute.
+
+    The line that says the run is still going used to leave a `sleep`
+    behind, and that one held the output open: the run took a minute
+    longer than its tests. So a small run has to end in less than fifteen
+    seconds.
+    """
+    started = time.monotonic()
+    done = _the_script(tmp_path, {"test_green.py": A_GREEN_TEST}, groups=2)
+    the_seconds = time.monotonic() - started
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert the_seconds < 15, f"the run took {the_seconds:.1f} seconds"
+
+
+def test_the_groups_end_when_the_script_is_stopped(tmp_path):
+    """If the script is stopped, its groups end too.
+
+    A group that is still running when the script is gone would keep a
+    pytest of it alive, and GitHub's limit would leave it behind.
+    """
+    the_tree = _a_tree_with_toy_tests(tmp_path, {"test_sleeps.py": A_TEST_THAT_SLEEPS})
+    done = subprocess.Popen(
+        ["bash", "scripts/checks/ci_tests.sh", "host"],
+        cwd=the_tree,
+        env={
+            **os.environ,
+            "CI_TESTS_AT_ONCE": "2",
+            "CI_TESTS_RECORDS": str(tmp_path / "records"),
+            "LETTA_TESTS_LETTA_DIR": str(tmp_path / "letta-tests"),
+            "PYTEST": f"{sys.executable} -m pytest",
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,  # its own group, so that the kill of its groups does not reach this test
+    )
+    time.sleep(5)  # the groups are running now
+    done.send_signal(signal.SIGTERM)
+    time.sleep(10)  # and now they have to be gone
+    the_left = subprocess.run(["pgrep", "-f", "test_sleeps.py"], capture_output=True, text=True)
+    assert the_left.stdout.strip() == "", f"a pytest of it is still running: {the_left.stdout}"
+    done.kill()
+
+
 def test_the_helper_divides_the_way_the_hook_does():
     """The helper's way of dividing is the hook's: one group is one piece of the order."""
-    sys.path.insert(0, str(THE_HELPER.parent))
-    import side_by_side
-
     the_hook_text = (ROOT / "scripts" / "hooks" / "pre-push").read_text(encoding="utf-8")
     the_hook_groups = re.search(r"def groups_of\(files, how_many\):.*?return result\n", the_hook_text, re.DOTALL)
     assert the_hook_groups, "the hook no longer says how it divides"
@@ -241,17 +342,49 @@ def test_the_helper_divides_the_way_the_hook_does():
     assert the_hook_body.strip() == the_mine_body.strip(), (the_hook_body, the_mine_body)
 
 
-def test_the_helper_says_how_many_groups_there_are():
-    """The number of processors decides, at least 1 and at most 6."""
-    sys.path.insert(0, str(THE_HELPER.parent))
-    import side_by_side
+def test_the_script_has_no_switches_for_its_own_tests():
+    """A program for GitHub has no switches for its own tests."""
+    the_text = THE_SCRIPT.read_text(encoding="utf-8")
+    for the_name in ("CI_TESTS_BREAK_A_GROUP", "CI_TESTS_DOUBLE_A_TEST", "CI_TESTS_DOUBLE"):
+        assert the_name not in the_text, f"the script still knows {the_name}"
+    the_helper_text = THE_HELPER.read_text(encoding="utf-8")
+    for the_name in ("the_number_of_groups", "check_the_number_of_groups", "CI_TESTS_DOUBLE"):
+        assert the_name not in the_helper_text, f"the helper still knows {the_name}"
 
-    assert side_by_side.the_number_of_groups({"CI_TESTS_AT_ONCE": "3"}) == 3
-    for said in ("1", "16"):
-        assert side_by_side.the_number_of_groups({"CI_TESTS_AT_ONCE": said}) == int(said)
-    for said in ("0", "17", "-1", "two"):
-        with pytest.raises(ValueError):
-            side_by_side.the_number_of_groups({"CI_TESTS_AT_ONCE": said})
+
+def test_only_the_helper_is_on_the_path(tmp_path):
+    """Only the one file goes onto PYTHONPATH.
+
+    With `scripts/checks` on it, every program there can be imported by
+    any test, and by everything a test starts. The helper travels with
+    the run instead.
+    """
+    the_tree = _a_tree_with_toy_tests(tmp_path, {"test_green.py": A_GREEN_TEST})
+    a_probe = the_tree / "tests" / "security" / "test_probe.py"
+    a_probe.write_text(
+        "import os\n"
+        "import sys\n\n"
+        "def test_what_is_on_the_path():\n"
+        "    the_scripts = [p for p in sys.path if p.endswith('scripts/checks')]\n"
+        "    assert not the_scripts, the_scripts\n",
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        ["bash", "scripts/checks/ci_tests.sh", "host"],
+        cwd=the_tree,
+        env={
+            **os.environ,
+            "CI_TESTS_AT_ONCE": "2",
+            "CI_TESTS_RECORDS": str(tmp_path / "records"),
+            "LETTA_TESTS_LETTA_DIR": str(tmp_path / "letta-tests"),
+            "PYTEST": f"{sys.executable} -m pytest",
+        },
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "passed" in done.stdout, done.stdout
 
 
 def test_the_sets_that_are_not_host_stay_as_they_are():
