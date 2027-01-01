@@ -672,16 +672,44 @@ class RunManager:
         """The one way to stop a run: it ends the request to the model, and frees the conversation."""
         from letta.services.lock_renewal import one_after_the_other
 
+        key, own = run.conversation_id or run.agent_id, (run.metadata or {}).get("conversation_lock_token")
         async with one_after_the_other(run.id):
-            await self._close_the_question_it_answers(run, actor, attribution)
-            return await self.update_run_by_id_async(
-                run_id=run.id,
-                update=RunUpdate(status=RunStatus.cancelled, stop_reason=StopReasonType.cancelled),
-                actor=actor,
-                # in agent-direct mode the lock is the agent's; the run's own token is checked
-                conversation_id=run.conversation_id or run.agent_id,
-                stopped_by=attribution or Attribution.NO_API_PRINCIPAL,
-            )
+            has_the_chat, was_taken_here = await self._has_the_chat(run, key, own, actor)
+            try:
+                if has_the_chat:
+                    await self._close_the_question_it_answers(run, actor, attribution)
+                return await self.update_run_by_id_async(
+                    run_id=run.id,
+                    update=RunUpdate(status=RunStatus.cancelled, stop_reason=StopReasonType.cancelled),
+                    actor=actor,
+                    # in agent-direct mode the lock is the agent's; the run's own token is checked
+                    conversation_id=key,
+                    stopped_by=attribution or Attribution.NO_API_PRINCIPAL,
+                )
+            finally:
+                if was_taken_here:  # a run that ended in the meantime doesn't give it back a second time
+                    await (await get_redis_client()).release_conversation_lock(key, token=own)
+
+    async def _has_the_chat(self, run: PydanticRun, key: str, own: Optional[str], actor: PydanticUser) -> tuple[bool, bool]:
+        """Whether the run still has the lock of its chat, and whether it was taken for it just now."""
+        was_taken_here = False
+        if not own:
+            return False, False
+        try:
+            async with asyncio.timeout(5):
+                redis_client = await get_redis_client()
+                holder = await redis_client.the_holder_of(key)
+                if holder is not None:
+                    return holder == own, False  # if it isn't ours, somebody else goes on with the chat
+                # either the run has ended since it was read and gave the lock back, or a Redis that started again has forgotten it
+                if (await self.get_run_by_id(run_id=run.id, actor=actor)).status not in (RunStatus.created, RunStatus.running):
+                    return False, False
+                was_taken_here = True  # said before, because the time can be up in the middle of it
+                await redis_client.acquire_conversation_lock(conversation_id=key, token=own, otid_hash=None)
+                return True, True
+        except Exception as e:  # the stop itself counts also without Redis
+            logger.warning(f"The question that a stopped run answers couldn't be closed: {describe_error(e)}")
+            return False, was_taken_here
 
     async def _close_the_question_it_answers(self, run: PydanticRun, actor: PydanticUser, attribution: Optional[Attribution]) -> None:
         """A run that works on the answer to an approval stores it together with the tool's result. Until then the chat ends with the question.
@@ -689,20 +717,6 @@ class RunManager:
         If it stayed there, a second yes would run the same call again. This happens while the run still has the conversation, so nobody
         can answer in between, and the run can store nothing meanwhile. If it isn't done here, the run does it when it notices the stop.
         """
-        key, own = run.conversation_id or run.agent_id, (run.metadata or {}).get("conversation_lock_token")
-        if not own:
-            return
-        try:
-            async with asyncio.timeout(5):
-                redis_client = await get_redis_client()
-                holder = await redis_client.the_holder_of(key)
-                if holder is None:  # a Redis that started again has forgotten it
-                    await redis_client.acquire_conversation_lock(conversation_id=key, token=own, otid_hash=None)
-                elif holder != own:
-                    return  # somebody else goes on with the chat
-        except Exception as e:  # the stop itself counts also without Redis
-            logger.warning(f"The question that a stopped run answers couldn't be closed: {describe_error(e)}")
-            return
         agent_state = await self.agent_manager.get_agent_by_id_async(agent_id=run.agent_id, actor=actor)
         messages = await self._the_chat(agent_state, run.conversation_id, actor)
         if not messages or not messages[-1].is_approval_request() or messages[-1].run_id in (None, run.id):

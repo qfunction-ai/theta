@@ -5718,6 +5718,53 @@ def test_an_answer_and_a_stop_at_once(the_vllm_world):
         _every_call_has_one_result(_STATE.requests[-1])
 
 
+@pytest.mark.parametrize("the_way", ["agent plain", "conversation plain", "agent stream", "surface stream"])
+@pytest.mark.parametrize("is_late", ["before it looks", "after it looked"])
+def test_a_stop_that_comes_when_the_turn_ends_leaves_the_chat_free(the_vllm_world, monkeypatch, the_way, is_late):
+    """It was read as running, and then it ended and gave the lock back. Nobody may hold the chat after that."""
+    import asyncio
+    import threading
+
+    from letta.services.run_manager import RunManager
+
+    it_has_ended, the_stop_is_there = threading.Event(), threading.Event()
+    the_real_stop, the_real_read = RunManager.stop_run, RunManager.get_run_by_id
+
+    async def _when_the_turn_has_ended():
+        the_stop_is_there.set()
+        while not it_has_ended.is_set():
+            await asyncio.sleep(0.02)
+
+    async def _stop_late(self, run, *args, **more):
+        await _when_the_turn_has_ended()
+        if is_late == "after it looked":  # the run's last look at the database still says that it runs
+
+            async def _as_before(self, run_id, actor, **some_more):
+                found = await the_real_read(self, run_id=run_id, actor=actor, **some_more)
+                return found.model_copy(update={"status": run.status}) if found.id == run.id else found
+
+            monkeypatch.setattr(RunManager, "get_run_by_id", _as_before)
+        try:
+            return await the_real_stop(self, run, *args, **more)
+        finally:
+            monkeypatch.setattr(RunManager, "get_run_by_id", the_real_read)
+
+    monkeypatch.setattr(RunManager, "stop_run", _stop_late)
+    the_agent = _a_vllm_agent(the_vllm_world)
+    the_conversation = _a_conversation_with(the_vllm_world, the_agent) if the_way.startswith("conversation") else None
+    _STATE.answers = [{"text": "all is well", "seconds": 1}, {"text": "and on it goes"}]
+    the_turn, the_run = _a_running_turn(the_vllm_world, the_way, the_agent, the_conversation)
+    the_stop = _in_the_background(lambda: _stop(the_vllm_world, "the run's abort", the_run))
+    assert the_stop_is_there.wait(20)
+    assert the_turn.result(20)[0] == 200
+    time.sleep(0.3)  # a stream gives its lock back right after its last line
+    it_has_ended.set()
+    the_stop.result(20)
+    the_status, the_seen = _send(the_vllm_world, the_way, the_agent, the_conversation, "go on")
+    assert the_status == 200, the_seen[:300]
+    assert [(a_run.status, a_run.stop_reason) for a_run in _the_run_row(the_agent)] == [("completed", "end_turn")] * 2
+
+
 def test_the_audit_log_says_who_stopped_a_chat_that_waited(the_vllm_world):
     the_agent = _a_vllm_agent(the_vllm_world)
     _late, the_run = _it_waits(the_vllm_world, the_agent, None, "an approval")
