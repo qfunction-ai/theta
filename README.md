@@ -106,15 +106,15 @@ Ollama needs a chat model that supports tools, and an embedding model:
 
 ```bash
 ollama serve &
-ollama pull qwen2.5:1.5b
+ollama pull gemma4:e2b
 ollama pull embeddinggemma
 ```
 
 Ollama models that don't declare tool support are not offered by the server. vLLM needs two options for native tool calls:
 
 ```bash
-vllm serve Qwen/Qwen2.5-1.5B-Instruct --port 9000 \
-  --enable-auto-tool-choice --tool-call-parser hermes
+vllm serve google/gemma-4-12B-it --port 9000 \
+  --enable-auto-tool-choice --tool-call-parser gemma4
 ```
 
 ### 4. Start the server
